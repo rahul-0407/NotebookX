@@ -1,3 +1,4 @@
 Shared NotebookX 0.3.0 Rust source.
 This archive is the Linux distribution source package.
-The other platform distribution is produced separately from the same source tree.
+The Windows distribution is packaged separately from the same shared source.
+Python interpreter selection is configured in Settings and persisted per user.

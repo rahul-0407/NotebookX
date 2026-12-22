@@ -1,5 +1,7 @@
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::env;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Debug, Clone, Default)]
@@ -8,6 +10,8 @@ pub struct PythonEnvironment {
     pub python_version: Option<String>,
     pub jupyter_path: Option<PathBuf>,
     pub jupyter_version: Option<String>,
+    pub ipykernel_available: bool,
+    pub jupyter_client_available: bool,
     pub kernels: Vec<KernelInfo>,
     pub jupyter_error: Option<String>,
 }
@@ -21,9 +25,15 @@ pub struct KernelInfo {
 }
 
 #[derive(Debug, Deserialize)]
-struct KernelSpecList {
+struct PythonProbe {
+    executable: PathBuf,
+    python_version: String,
+    jupyter_client_version: Option<String>,
     #[serde(default)]
-    kernelspecs: std::collections::BTreeMap<String, KernelSpecEntry>,
+    ipykernel_available: bool,
+    #[serde(default)]
+    kernelspecs: BTreeMap<String, KernelSpecEntry>,
+    jupyter_error: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -40,87 +50,238 @@ struct KernelSpec {
     language: String,
 }
 
+// This probe runs inside the chosen interpreter. It intentionally uses
+// jupyter_client's Python API instead of a `jupyter` executable on PATH, so a
+// desktop launch does not depend on shell activation or another Python install.
+const PYTHON_PROBE: &str = r#"
+import importlib.util, json, sys
+result = {
+    "executable": sys.executable,
+    "python_version": sys.version.split()[0],
+    "jupyter_client_version": None,
+    "ipykernel_available": importlib.util.find_spec("ipykernel") is not None,
+    "kernelspecs": {},
+    "jupyter_error": None,
+}
+try:
+    import jupyter_client
+    result["jupyter_client_version"] = getattr(jupyter_client, "__version__", "installed")
+    from jupyter_client.kernelspec import KernelSpecManager
+    manager = KernelSpecManager()
+    for name, resource_dir in manager.find_kernel_specs().items():
+        try:
+            spec = manager.get_kernel_spec(name)
+            result["kernelspecs"][name] = {
+                "resource_dir": resource_dir,
+                "spec": {
+                    "display_name": spec.display_name,
+                    "language": spec.language,
+                },
+            }
+        except Exception:
+            pass
+except Exception as exc:
+    result["jupyter_error"] = f"{type(exc).__name__}: {exc}"
+print(json.dumps(result))
+"#;
+
 impl PythonEnvironment {
-    /// Detect Python, Jupyter, and kernels available on the current PATH/user profile.
-    pub fn detect() -> Self {
-        let python = find_command(&["python3", "python"]).or_else(find_python_launcher);
-        let (python_path, python_version) = python
-            .as_ref()
-            .map(|path| {
-                let version = run_text(path.to_string_lossy().as_ref(), &["--version"]);
-                (Some(path.clone()), version)
-            })
-            .unwrap_or((None, None));
-
-        let jupyter_path = find_command(&["jupyter"]);
-        let mut environment = Self {
-            python_path: python_path.clone(),
-            python_version,
-            jupyter_path: jupyter_path.clone(),
-            jupyter_version: None,
-            kernels: Vec::new(),
-            jupyter_error: None,
-        };
-
-        let kernel_list = if let Some(jupyter) = jupyter_path.as_ref() {
-            let executable = jupyter.to_string_lossy().into_owned();
-            environment.jupyter_version =
-                run_text(&executable, &["--version"]).map(|_| "Installed".to_owned());
-            Command::new(executable)
-                .args(["kernelspec", "list", "--json"])
-                .output()
-        } else if let Some(python) = python_path.as_ref() {
-            // On Windows, the Jupyter Scripts directory is not always on PATH.
-            // Running the module through the detected interpreter handles that case.
-            let executable = python.to_string_lossy().into_owned();
-            let version = Command::new(&executable)
-                .args(["-m", "jupyter", "--version"])
-                .output();
-            if version.as_ref().is_ok_and(|output| output.status.success()) {
-                environment.jupyter_version = Some("Installed (Python module)".into());
-            }
-            Command::new(executable)
-                .args(["-m", "jupyter", "kernelspec", "list", "--json"])
-                .output()
-        } else {
-            environment.jupyter_error = Some("Python and Jupyter were not found".into());
-            return environment;
-        };
-
-        match kernel_list {
-            Ok(output) if output.status.success() => {
-                match serde_json::from_slice::<KernelSpecList>(&output.stdout) {
-                    Ok(list) => {
-                        environment.kernels = list
-                            .kernelspecs
-                            .into_iter()
-                            .map(|(name, entry)| KernelInfo {
-                                name,
-                                display_name: if entry.spec.display_name.is_empty() {
-                                    "Unnamed kernel".into()
-                                } else {
-                                    entry.spec.display_name
-                                },
-                                language: entry.spec.language,
-                                resource_dir: entry.resource_dir,
-                            })
-                            .collect();
-                    }
-                    Err(error) => {
-                        environment.jupyter_error =
-                            Some(format!("Could not parse Jupyter kernel list: {error}"))
-                    }
-                }
-            }
-            Ok(output) => {
-                environment.jupyter_error =
-                    Some(String::from_utf8_lossy(&output.stderr).trim().to_owned());
-            }
-            Err(error) => environment.jupyter_error = Some(error.to_string()),
+    /// Detect an interpreter that can run the Jupyter bridge. When `preferred`
+    /// is supplied, it is authoritative: an invalid selection is reported
+    /// rather than silently falling back to a different Python installation.
+    pub fn detect_with_python(preferred: Option<&Path>) -> Self {
+        if let Some(path) = preferred {
+            return Self::probe_selected(path);
         }
 
-        environment
+        let mut last_error = None;
+        for candidate in python_candidates() {
+            if !candidate.is_file() {
+                continue;
+            }
+            match Self::probe_selected(&candidate) {
+                environment if environment.python_path.is_some() => return environment,
+                environment => last_error = environment.jupyter_error,
+            }
+        }
+
+        Self {
+            jupyter_error: Some(last_error.unwrap_or_else(|| {
+                "Python was not found. Install Python 3 or select its executable in Settings.".into()
+            })),
+            ..Self::default()
+        }
     }
+
+    pub fn detect() -> Self {
+        Self::detect_with_python(None)
+    }
+
+    fn probe_selected(path: &Path) -> Self {
+        let path = expand_home(path);
+        if !path.is_file() {
+            return Self {
+                jupyter_error: Some(format!(
+                    "Selected Python executable does not exist: {}",
+                    path.display()
+                )),
+                ..Self::default()
+            };
+        }
+
+        let output = match Command::new(&path).args(["-c", PYTHON_PROBE]).output() {
+            Ok(output) => output,
+            Err(error) => {
+                return Self {
+                    jupyter_error: Some(format!(
+                        "Could not run selected Python executable {}: {error}",
+                        path.display()
+                    )),
+                    ..Self::default()
+                };
+            }
+        };
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Self {
+                jupyter_error: Some(if stderr.is_empty() {
+                    format!("Selected Python exited with status {}", output.status)
+                } else {
+                    stderr
+                }),
+                ..Self::default()
+            };
+        }
+
+        let probe: PythonProbe = match serde_json::from_slice(&output.stdout) {
+            Ok(probe) => probe,
+            Err(error) => {
+                return Self {
+                    jupyter_error: Some(format!("Could not read Python environment details: {error}")),
+                    ..Self::default()
+                };
+            }
+        };
+
+        let kernels = probe
+            .kernelspecs
+            .into_iter()
+            .map(|(name, entry)| KernelInfo {
+                name,
+                display_name: if entry.spec.display_name.is_empty() {
+                    "Unnamed kernel".into()
+                } else {
+                    entry.spec.display_name
+                },
+                language: entry.spec.language,
+                resource_dir: entry.resource_dir,
+            })
+            .collect::<Vec<_>>();
+
+        let jupyter_client_available = probe.jupyter_client_version.is_some();
+        let python_path = probe.executable;
+        let mut jupyter_error = probe.jupyter_error;
+        if !jupyter_client_available {
+            let detail = jupyter_error.map(|value| format!(" ({value})")).unwrap_or_default();
+            jupyter_error = Some(format!(
+                "jupyter_client is not installed in this Python environment{detail}. Install it with: \"{}\" -m pip install jupyter_client ipykernel",
+                python_path.display()
+            ));
+        } else if !probe.ipykernel_available {
+            jupyter_error = Some(format!(
+                "ipykernel is not installed in this Python environment. Install it with: \"{}\" -m pip install ipykernel",
+                python_path.display()
+            ));
+        }
+
+        let jupyter_path = sibling_jupyter(&python_path);
+        Self {
+            python_path: Some(python_path),
+            python_version: Some(probe.python_version),
+            jupyter_path,
+            jupyter_version: probe.jupyter_client_version.map(|version| format!("jupyter_client {version}")),
+            ipykernel_available: probe.ipykernel_available,
+            jupyter_client_available,
+            kernels,
+            jupyter_error,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn user_home_dir() -> Option<std::ffi::OsString> {
+    env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"))
+}
+
+#[cfg(not(windows))]
+fn user_home_dir() -> Option<std::ffi::OsString> {
+    env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"))
+}
+
+fn expand_home(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if text == "~" || text.starts_with("~/") || text.starts_with("~\\") {
+        if let Some(home) = user_home_dir() {
+            let suffix = text.trim_start_matches('~').trim_start_matches(|character| character == '/' || character == '\\');
+            return PathBuf::from(home).join(suffix);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn venv_python(prefix: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        prefix.join("Scripts").join("python.exe")
+    }
+    #[cfg(not(windows))]
+    {
+        prefix.join("bin").join("python")
+    }
+}
+
+fn python_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+
+    for variable in ["VIRTUAL_ENV", "CONDA_PREFIX"] {
+        if let Some(prefix) = env::var_os(variable) {
+            candidates.push(venv_python(&PathBuf::from(prefix)));
+        }
+    }
+
+    if let Some(home) = user_home_dir() {
+        candidates.push(venv_python(&PathBuf::from(home).join("notebookx-python")));
+    }
+
+    if let Ok(current_dir) = env::current_dir() {
+        candidates.push(venv_python(&current_dir.join(".venv")));
+        candidates.push(venv_python(&current_dir.join("venv")));
+    }
+
+    #[cfg(windows)]
+    if let Some(python) = find_python_launcher() {
+        candidates.push(python);
+    }
+    if let Some(python) = find_command(&["python3", "python"]) {
+        candidates.push(python);
+    }
+
+    let mut unique = Vec::new();
+    for candidate in candidates {
+        if !unique.iter().any(|existing: &PathBuf| existing == &candidate) {
+            unique.push(candidate);
+        }
+    }
+    unique
+}
+
+fn sibling_jupyter(python: &Path) -> Option<PathBuf> {
+    let parent = python.parent()?;
+    #[cfg(windows)]
+    let candidate = parent.join("jupyter.exe");
+    #[cfg(not(windows))]
+    let candidate = parent.join("jupyter");
+    candidate.is_file().then_some(candidate)
 }
 
 #[cfg(windows)]
@@ -136,33 +297,39 @@ fn find_python_launcher() -> Option<PathBuf> {
     (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
-#[cfg(not(windows))]
-fn find_python_launcher() -> Option<PathBuf> {
-    None
-}
-
 fn find_command(candidates: &[&str]) -> Option<PathBuf> {
-    // `which` is common on Linux/macOS; Windows ships `where.exe` instead.
-    // Try the platform-native locator first, then the other name as a fallback.
+    let search_path = env::var_os("PATH")?;
     #[cfg(windows)]
-    let locators: &[&str] = &["where.exe", "where", "which"];
-    #[cfg(not(windows))]
-    let locators: &[&str] = &["which", "where"];
+    let extensions = env::var_os("PATHEXT")
+        .map(|value| value.to_string_lossy().split(';').map(str::to_owned).collect::<Vec<_>>())
+        .filter(|items| items.iter().any(|extension| !extension.is_empty()))
+        .unwrap_or_else(|| vec![".COM".into(), ".EXE".into(), ".BAT".into(), ".CMD".into()]);
 
-    for candidate in candidates {
-        for locator in locators {
-            if let Ok(output) = Command::new(locator).arg(candidate).output() {
-                if output.status.success() {
-                    let path = String::from_utf8_lossy(&output.stdout)
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .trim()
-                        .trim_matches('"')
-                        .to_owned();
-                    if !path.is_empty() {
-                        return Some(PathBuf::from(path));
+    for directory in env::split_paths(&search_path) {
+        for candidate in candidates {
+            let base = Path::new(*candidate);
+            if base.extension().is_some() {
+                let full_path = directory.join(base);
+                if full_path.is_file() {
+                    return Some(full_path);
+                }
+                continue;
+            }
+
+            #[cfg(windows)]
+            {
+                for extension in &extensions {
+                    let full_path = directory.join(format!("{candidate}{extension}"));
+                    if full_path.is_file() {
+                        return Some(full_path);
                     }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                let full_path = directory.join(*candidate);
+                if full_path.is_file() {
+                    return Some(full_path);
                 }
             }
         }
@@ -170,38 +337,35 @@ fn find_command(candidates: &[&str]) -> Option<PathBuf> {
     None
 }
 
-fn run_text(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program).args(args).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    let value = if stdout.is_empty() { stderr } else { stdout };
-    (!value.is_empty()).then_some(value)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn parses_jupyter_kernel_list() {
-        let json = r#"{
-            "kernelspecs": {
-                "notebookx": {
-                    "resource_dir": "/home/test/.local/share/jupyter/kernels/notebookx",
-                    "spec": {
-                        "display_name": "Python 3 (NotebookX)",
-                        "language": "python",
-                        "argv": ["python", "-m", "ipykernel_launcher", "-f", "{connection_file}"]
-                    }
-                }
-            }
-        }"#;
-        let parsed: KernelSpecList = serde_json::from_str(json).unwrap();
-        let kernel = parsed.kernelspecs.get("notebookx").unwrap();
-        assert_eq!(kernel.spec.display_name, "Python 3 (NotebookX)");
-        assert_eq!(kernel.spec.language, "python");
+    fn selected_missing_interpreter_is_not_silently_replaced() {
+        let missing = PathBuf::from("/definitely/not/a/python/executable");
+        let environment = PythonEnvironment::detect_with_python(Some(&missing));
+        assert!(environment.python_path.is_none());
+        assert!(environment.jupyter_error.as_deref().unwrap().contains("does not exist"));
+    }
+
+    #[test]
+    fn selected_interpreter_reports_jupyter_capabilities() {
+        #[cfg(windows)]
+        let python = find_python_launcher().or_else(|| find_command(&["python3", "python"]));
+        #[cfg(not(windows))]
+        let python = find_command(&["python3", "python"]);
+        let python = python.expect("Python should be available in the CI test environment");
+        let environment = PythonEnvironment::detect_with_python(Some(&python));
+        assert!(environment.python_path.is_some(), "{}", environment.jupyter_error.as_deref().unwrap_or("Python probe failed"));
+        assert!(environment.jupyter_client_available, "{}", environment.jupyter_error.as_deref().unwrap_or("jupyter_client was not detected"));
+        assert!(environment.ipykernel_available, "ipykernel was not detected in the selected interpreter");
+    }
+
+    #[test]
+    fn home_prefix_is_expanded_when_home_is_available() {
+        if let Some(home) = user_home_dir() {
+            assert_eq!(expand_home(Path::new("~/notebookx-python")), PathBuf::from(home).join("notebookx-python"));
+        }
     }
 }

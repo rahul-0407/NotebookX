@@ -33,6 +33,17 @@ for raw in sys.stdin:
         if command == "start":
             if km is None:
                 km = KernelManager(kernel_name=req.get("kernel", "python3"))
+                selected_python = req.get("python_executable")
+                if selected_python:
+                    # Ensure the kernel itself uses the interpreter selected in
+                    # NotebookX, even when the app was launched from a desktop
+                    # menu without the virtual environment on PATH.
+                    from jupyter_client.kernelspec import KernelSpec
+                    km._kernel_spec = KernelSpec(
+                        argv=[selected_python, "-m", "ipykernel_launcher", "-f", "{connection_file}"],
+                        display_name="Python 3 (NotebookX selected interpreter)",
+                        language="python",
+                    )
                 km.start_kernel()
                 kc = km.blocking_client()
                 kc.start_channels()
@@ -136,6 +147,8 @@ struct BridgeRequest<'a> {
     code: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor_pos: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    python_executable: Option<&'a str>,
 }
 
 pub struct KernelSession {
@@ -162,11 +175,13 @@ impl KernelSession {
             stdout: BufReader::new(stdout),
             kernel_name: kernel_name.to_owned(),
         };
+        let python_executable = python.to_string_lossy().into_owned();
         let response = session.request(BridgeRequest {
             command: "start",
             kernel: Some(kernel_name),
             code: None,
             cursor_pos: None,
+            python_executable: Some(&python_executable),
         })?;
         if !response.ok {
             return Err(anyhow!(response
@@ -182,6 +197,7 @@ impl KernelSession {
             kernel: None,
             code: Some(code),
             cursor_pos: None,
+            python_executable: None,
         })?;
         if !response.ok {
             return Err(anyhow!(response
@@ -200,11 +216,10 @@ impl KernelSession {
             kernel: None,
             code: Some(code),
             cursor_pos: Some(cursor_pos),
+            python_executable: None,
         })?;
         if !response.ok {
-            return Err(anyhow!(response
-                .error
-                .unwrap_or_else(|| "Completion request failed".into())));
+            return Err(anyhow!(response.error.unwrap_or_else(|| "Completion request failed".into())));
         }
         Ok(KernelCompletion {
             matches: response.matches,
@@ -300,11 +315,27 @@ mod tests {
             kernel: None,
             code: Some("print"),
             cursor_pos: Some(5),
+            python_executable: None,
         };
         let encoded = serde_json::to_value(request).unwrap();
         assert_eq!(encoded["command"], "complete");
         assert_eq!(encoded["cursor_pos"], 5);
         assert_eq!(encoded["code"], "print");
+        assert!(encoded.get("python_executable").is_none());
+    }
+
+    #[test]
+    fn start_requests_carry_the_selected_interpreter() {
+        let request = BridgeRequest {
+            command: "start",
+            kernel: Some("python3"),
+            code: None,
+            cursor_pos: None,
+            python_executable: Some("/opt/notebookx-python/bin/python"),
+        };
+        let encoded = serde_json::to_value(request).unwrap();
+        assert_eq!(encoded["command"], "start");
+        assert_eq!(encoded["python_executable"], "/opt/notebookx-python/bin/python");
     }
 
     #[test]

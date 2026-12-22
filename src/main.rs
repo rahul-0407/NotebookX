@@ -10,10 +10,25 @@ use notebook::{Cell, Notebook};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+fn is_notebook_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("ipynb"))
+}
+
+fn initial_notebook_arguments() -> Vec<PathBuf> {
+    std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .filter(|path| is_notebook_path(path))
+        .collect()
+}
+
 fn main() -> eframe::Result<()> {
+    let notebook_arguments = initial_notebook_arguments();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 760.0])
@@ -28,6 +43,9 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| {
             let mut app = NotebookApp::default();
             app.restore_workspace();
+            for path in notebook_arguments.into_iter().filter(|path| path.is_file()) {
+                app.open_notebook_path(path);
+            }
             apply_notebookx_theme(&cc.egui_ctx, &app.settings);
             Ok(Box::new(app))
         }),
@@ -58,6 +76,9 @@ struct AppSettings {
     theme: ThemeChoice,
     editor_font_size: f32,
     autosave_seconds: u64,
+    /// Absolute path to the Python executable selected by the user.
+    /// `None` means auto-detect a suitable interpreter.
+    python_executable: Option<PathBuf>,
 }
 
 impl Default for AppSettings {
@@ -66,6 +87,7 @@ impl Default for AppSettings {
             theme: ThemeChoice::Light,
             editor_font_size: 13.0,
             autosave_seconds: 30,
+            python_executable: None,
         }
     }
 }
@@ -107,10 +129,9 @@ impl Default for WorkspaceState {
 fn workspace_state_path() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        let base = std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .map(|p| PathBuf::from(p).join("AppData").join("Roaming"))
-        });
+        let base = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join("AppData").join("Roaming")));
         return base.map(|path| path.join("NotebookX").join("session.json"));
     }
 
@@ -226,6 +247,7 @@ struct NotebookApp {
     find_from_cell: usize,
     settings: AppSettings,
     settings_open: bool,
+    python_path_draft: String,
     completion_suggestions: Vec<String>,
     completion_signatures: HashMap<String, String>,
     completion_range: Option<(usize, usize)>,
@@ -240,6 +262,13 @@ struct NotebookApp {
 
 impl Default for NotebookApp {
     fn default() -> Self {
+        let settings = AppSettings::default();
+        let environment = PythonEnvironment::detect_with_python(settings.python_executable.as_deref());
+        let python_path_draft = settings.python_executable
+            .as_ref()
+            .or(environment.python_path.as_ref())
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
         Self {
             tabs: vec![NotebookTab::untitled()],
             active_tab: 0,
@@ -249,7 +278,7 @@ impl Default for NotebookApp {
             dirty: false,
             status: "Ready | Open a .ipynb file or create a cell".into(),
             selected_cell: None,
-            environment: PythonEnvironment::detect(),
+            environment,
             tab_kernels: vec![None],
             kernel_message: "Kernel stopped".into(),
             execution_counter: 0,
@@ -266,8 +295,9 @@ impl Default for NotebookApp {
             find_query: String::new(),
             replace_query: String::new(),
             find_from_cell: 0,
-            settings: AppSettings::default(),
+            settings,
             settings_open: false,
+            python_path_draft,
             completion_suggestions: Vec::new(),
             completion_signatures: HashMap::new(),
             completion_range: None,
@@ -317,8 +347,7 @@ impl NotebookApp {
                         state
                     }
                     None => {
-                        self.status =
-                            format!("Saved workspace could not be restored: {primary_error}");
+                        self.status = format!("Saved workspace could not be restored: {primary_error}");
                         return;
                     }
                 }
@@ -327,36 +356,28 @@ impl NotebookApp {
 
         let migrate_to_jupyter_light = state.version < 2;
         if !state.tabs.is_empty() {
-            self.tabs = state
-                .tabs
-                .into_iter()
-                .map(|saved| {
-                    let mut notebook = saved.notebook;
-                    if !saved.dirty {
-                        if let Some(path) = saved.path.as_ref().filter(|path| path.is_file()) {
-                            if let Ok(latest_on_disk) = Notebook::load(path) {
-                                notebook = latest_on_disk;
-                            }
+            self.tabs = state.tabs.into_iter().map(|saved| {
+                let mut notebook = saved.notebook;
+                if !saved.dirty {
+                    if let Some(path) = saved.path.as_ref().filter(|path| path.is_file()) {
+                        if let Ok(latest_on_disk) = Notebook::load(path) {
+                            notebook = latest_on_disk;
                         }
                     }
-                    let cell_count = notebook.cells.len();
-                    NotebookTab {
-                        notebook,
-                        path: saved.path,
-                        dirty: saved.dirty,
-                        selected_cell: saved.selected_cell.filter(|index| *index < cell_count),
-                        markdown_editing: saved
-                            .markdown_editing
-                            .into_iter()
-                            .filter(|index| *index < cell_count)
-                            .collect(),
-                    }
-                })
-                .collect();
+                }
+                let cell_count = notebook.cells.len();
+                NotebookTab {
+                    notebook,
+                    path: saved.path,
+                    dirty: saved.dirty,
+                    selected_cell: saved.selected_cell.filter(|index| *index < cell_count),
+                    markdown_editing: saved.markdown_editing.into_iter()
+                        .filter(|index| *index < cell_count)
+                        .collect(),
+                }
+            }).collect();
             self.active_tab = state.active_tab.min(self.tabs.len().saturating_sub(1));
-            self.tab_kernels = std::iter::repeat_with(|| None)
-                .take(self.tabs.len())
-                .collect();
+            self.tab_kernels = std::iter::repeat_with(|| None).take(self.tabs.len()).collect();
             let active = self.tabs[self.active_tab].clone();
             self.notebook = active.notebook;
             self.path = active.path;
@@ -367,13 +388,19 @@ impl NotebookApp {
         }
 
         self.workspace_root = state.workspace_root.filter(|path| path.is_dir());
-        self.recent_files = state
-            .recent_files
-            .into_iter()
-            .filter(|path| path.exists())
-            .take(8)
-            .collect();
+        self.recent_files = state.recent_files.into_iter().filter(|path| path.exists()).take(8).collect();
         self.settings = state.settings;
+        self.python_path_draft = self.settings.python_executable
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        self.environment = PythonEnvironment::detect_with_python(self.settings.python_executable.as_deref());
+        if self.settings.python_executable.is_none() {
+            self.python_path_draft = self.environment.python_path
+                .as_ref()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+        }
         if migrate_to_jupyter_light {
             self.settings.theme = ThemeChoice::Light;
             self.mark_session_dirty();
@@ -400,25 +427,19 @@ impl NotebookApp {
         };
         let state = WorkspaceState {
             version: 2,
-            tabs: self
-                .tabs
-                .iter()
-                .map(|tab| PersistedTab {
-                    notebook: tab.notebook.clone(),
-                    path: tab.path.clone(),
-                    dirty: tab.dirty,
-                    selected_cell: tab.selected_cell,
-                    markdown_editing: tab.markdown_editing.iter().copied().collect(),
-                })
-                .collect(),
+            tabs: self.tabs.iter().map(|tab| PersistedTab {
+                notebook: tab.notebook.clone(),
+                path: tab.path.clone(),
+                dirty: tab.dirty,
+                selected_cell: tab.selected_cell,
+                markdown_editing: tab.markdown_editing.iter().copied().collect(),
+            }).collect(),
             active_tab: self.active_tab,
             workspace_root: self.workspace_root.clone(),
             recent_files: self.recent_files.clone(),
             settings: self.settings.clone(),
         };
-        let Some(parent) = state_path.parent() else {
-            return;
-        };
+        let Some(parent) = state_path.parent() else { return };
         if let Err(error) = std::fs::create_dir_all(parent) {
             self.status = format!("Could not save workspace settings: {error}");
             return;
@@ -493,9 +514,7 @@ impl NotebookApp {
         self.last_autosave = Instant::now();
         self.kernel_message = if self.tab_kernels.get(index).is_some_and(Option::is_some) {
             "Kernel running for this notebook".into()
-        } else {
-            "Kernel stopped for this notebook".into()
-        };
+        } else { "Kernel stopped for this notebook".into() };
         self.status = format!("Switched to {}", self.tabs[index].title());
     }
 
@@ -527,12 +546,8 @@ impl NotebookApp {
         }
         self.tabs.remove(index);
         self.mark_session_dirty();
-        if let Some(mut kernel) = self.tab_kernels.get_mut(index).and_then(Option::take) {
-            kernel.shutdown();
-        }
-        if index < self.tab_kernels.len() {
-            self.tab_kernels.remove(index);
-        }
+        if let Some(mut kernel) = self.tab_kernels.get_mut(index).and_then(Option::take) { kernel.shutdown(); }
+        if index < self.tab_kernels.len() { self.tab_kernels.remove(index); }
         if self.tabs.is_empty() {
             self.tabs.push(NotebookTab::untitled());
             self.tab_kernels.push(None);
@@ -590,9 +605,7 @@ impl NotebookApp {
                 };
                 if replace_pristine {
                     self.tabs[0] = new_tab;
-                    if let Some(mut kernel) = self.tab_kernels[0].take() {
-                        kernel.shutdown();
-                    }
+                    if let Some(mut kernel) = self.tab_kernels[0].take() { kernel.shutdown(); }
                     self.active_tab = 0;
                 } else {
                     self.tabs.push(new_tab);
@@ -691,7 +704,7 @@ impl NotebookApp {
     }
 
     fn refresh_environment(&mut self) {
-        self.environment = PythonEnvironment::detect();
+        self.environment = PythonEnvironment::detect_with_python(self.settings.python_executable.as_deref());
         let python = self
             .environment
             .python_version
@@ -702,7 +715,11 @@ impl NotebookApp {
             .jupyter_version
             .as_deref()
             .unwrap_or("Jupyter not found");
-        self.status = format!("Environment refreshed | {python} | {jupyter}");
+        self.status = if let Some(error) = self.environment.jupyter_error.as_deref() {
+            format!("Python detected | {python} | Jupyter environment needs setup: {error}")
+        } else {
+            format!("Environment refreshed | {python} | {jupyter}")
+        };
     }
 
     fn request_kernel_completions(&mut self, index: usize, source: &str) {
@@ -714,9 +731,7 @@ impl NotebookApp {
             .tab_kernels
             .get_mut(self.active_tab)
             .and_then(Option::as_mut)
-            .ok_or_else(|| {
-                anyhow::anyhow!("Start this notebook's kernel to use Python IntelliSense")
-            })
+            .ok_or_else(|| anyhow::anyhow!("Start this notebook's kernel to use Python IntelliSense"))
             .and_then(|kernel| kernel.complete(source, cursor_pos));
 
         match result {
@@ -740,10 +755,7 @@ impl NotebookApp {
                 self.status = if self.completion_suggestions.is_empty() {
                     "No Python completions available at the end of this cell".into()
                 } else {
-                    format!(
-                        "{} Python completion(s) available",
-                        self.completion_suggestions.len()
-                    )
+                    format!("{} Python completion(s) available", self.completion_suggestions.len())
                 };
             }
             Err(error) => {
@@ -776,8 +788,7 @@ impl NotebookApp {
         }
         let char_count = source.chars().count();
         if start_char > end_char || end_char > char_count {
-            self.status =
-                "Completion no longer matches this cell; request suggestions again".into();
+            self.status = "Completion no longer matches this cell; request suggestions again".into();
             self.completion_suggestions.clear();
             self.completion_signatures.clear();
             self.completion_range = None;
@@ -801,29 +812,27 @@ impl NotebookApp {
     }
 
     fn start_kernel(&mut self) {
-        if self
-            .tab_kernels
-            .get(self.active_tab)
-            .is_some_and(Option::is_some)
-        {
+        if self.tab_kernels.get(self.active_tab).is_some_and(Option::is_some) {
             self.kernel_message = "Kernel is already running".into();
             return;
         }
         let Some(python) = self.environment.python_path.clone() else {
-            self.kernel_message = "Python executable not found".into();
+            self.kernel_message = self.environment.jupyter_error.clone()
+                .unwrap_or_else(|| "Python executable not found. Choose an interpreter in Settings.".into());
+            self.status = self.kernel_message.clone();
             return;
         };
-        let kernel_name = self
-            .environment
-            .kernels
-            .iter()
-            .find(|kernel| {
-                kernel.language.eq_ignore_ascii_case("python")
-                    || kernel.name.to_ascii_lowercase().starts_with("python")
-            })
-            .map(|kernel| kernel.name.clone())
-            .unwrap_or_else(|| "python3".into());
-        match KernelSession::start(&python, &kernel_name) {
+        if !self.environment.jupyter_client_available || !self.environment.ipykernel_available {
+            self.kernel_message = self.environment.jupyter_error.clone().unwrap_or_else(|| {
+                "The selected Python environment needs jupyter_client and ipykernel".into()
+            });
+            self.status = self.kernel_message.clone();
+            return;
+        }
+        // KernelSession builds an in-memory Python kernelspec from the selected
+        // executable, so a pre-registered kernelspec is not required.
+        let kernel_name = "python3";
+        match KernelSession::start(&python, kernel_name) {
             Ok(session) => {
                 self.tab_kernels[self.active_tab] = Some(session);
                 self.kernel_message = format!("Kernel running | {kernel_name}");
@@ -837,11 +846,7 @@ impl NotebookApp {
     }
 
     fn stop_kernel(&mut self) {
-        if let Some(mut kernel) = self
-            .tab_kernels
-            .get_mut(self.active_tab)
-            .and_then(Option::take)
-        {
+        if let Some(mut kernel) = self.tab_kernels.get_mut(self.active_tab).and_then(Option::take) {
             kernel.shutdown();
             self.kernel_message = "Kernel stopped".into();
             self.status = "Jupyter kernel stopped".into();
@@ -849,11 +854,7 @@ impl NotebookApp {
     }
 
     fn restart_kernel(&mut self) {
-        if let Some(mut kernel) = self
-            .tab_kernels
-            .get_mut(self.active_tab)
-            .and_then(Option::take)
-        {
+        if let Some(mut kernel) = self.tab_kernels.get_mut(self.active_tab).and_then(Option::take) {
             kernel.shutdown();
         }
         self.kernel_message = "Restarting kernel...".into();
@@ -873,21 +874,13 @@ impl NotebookApp {
     }
 
     fn run_selected_and_advance(&mut self) {
-        let Some(index) = self
-            .selected_cell
-            .filter(|&i| i < self.notebook.cells.len())
-        else {
+        let Some(index) = self.selected_cell.filter(|&i| i < self.notebook.cells.len()) else {
             self.status = "Select a cell first".into();
             return;
         };
         let kind = self.notebook.cells[index].cell_type.clone();
         if kind == "code" {
-            if self
-                .tab_kernels
-                .get(self.active_tab)
-                .and_then(Option::as_ref)
-                .is_none()
-            {
+            if self.tab_kernels.get(self.active_tab).and_then(Option::as_ref).is_none() {
                 self.kernel_message = "Start a kernel before running code".into();
                 self.status = self.kernel_message.clone();
                 self.edit_mode = false;
@@ -928,12 +921,7 @@ impl NotebookApp {
             self.status = "Only Python code cells can be executed".into();
             return;
         }
-        if self
-            .tab_kernels
-            .get(self.active_tab)
-            .and_then(Option::as_ref)
-            .is_none()
-        {
+        if self.tab_kernels.get(self.active_tab).and_then(Option::as_ref).is_none() {
             self.kernel_message = "Start a kernel before running code".into();
             self.status = self.kernel_message.clone();
             return;
@@ -1017,12 +1005,7 @@ impl NotebookApp {
     }
 
     fn run_all_cells(&mut self) {
-        if self
-            .tab_kernels
-            .get(self.active_tab)
-            .and_then(Option::as_ref)
-            .is_none()
-        {
+        if self.tab_kernels.get(self.active_tab).and_then(Option::as_ref).is_none() {
             self.kernel_message = "Start a kernel before running code".into();
             self.status = self.kernel_message.clone();
             return;
@@ -1041,12 +1024,7 @@ impl NotebookApp {
                 self.status = format!("Run all stopped | {error}");
                 return;
             }
-            if self
-                .tab_kernels
-                .get(self.active_tab)
-                .and_then(Option::as_ref)
-                .is_none()
-            {
+            if self.tab_kernels.get(self.active_tab).and_then(Option::as_ref).is_none() {
                 self.status = "Stopped running cells because the kernel is no longer active".into();
                 return;
             }
@@ -1102,9 +1080,7 @@ impl NotebookApp {
             self.edit_mode = false;
             self.focused_editor_id = None;
             self.status = "Command mode".into();
-            ctx.input_mut(|input| {
-                input.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
-            });
+            ctx.input_mut(|input| { input.consume_key(egui::Modifiers::NONE, egui::Key::Escape); });
             return;
         }
         if enter_pressed && !shift_enter && !self.edit_mode {
@@ -1112,9 +1088,7 @@ impl NotebookApp {
                 ctx.memory_mut(|memory| memory.request_focus(id));
                 self.edit_mode = true;
                 self.status = "Edit mode".into();
-                ctx.input_mut(|input| {
-                    input.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
-                });
+                ctx.input_mut(|input| { input.consume_key(egui::Modifiers::NONE, egui::Key::Enter); });
                 return;
             }
         }
@@ -1122,9 +1096,7 @@ impl NotebookApp {
             if let Some(id) = self.focused_editor_id {
                 ctx.memory_mut(|memory| memory.surrender_focus(id));
             }
-            ctx.input_mut(|input| {
-                input.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter);
-            });
+            ctx.input_mut(|input| { input.consume_key(egui::Modifiers::SHIFT, egui::Key::Enter); });
             self.run_selected_and_advance();
             return;
         }
@@ -1133,9 +1105,7 @@ impl NotebookApp {
         let show_shortcuts = ctx.input(|i| i.key_pressed(egui::Key::F1));
         if show_shortcuts {
             self.shortcuts_open = true;
-            ctx.input_mut(|i| {
-                i.consume_key(egui::Modifiers::NONE, egui::Key::F1);
-            });
+            ctx.input_mut(|i| { i.consume_key(egui::Modifiers::NONE, egui::Key::F1); });
         }
         let ctrl_s = command && ctx.input(|i| i.key_pressed(egui::Key::S));
         let ctrl_o = command && ctx.input(|i| i.key_pressed(egui::Key::O));
@@ -1189,10 +1159,7 @@ impl NotebookApp {
     where
         F: FnMut(&str) -> String,
     {
-        let Some(index) = self
-            .selected_cell
-            .filter(|&i| i < self.notebook.cells.len())
-        else {
+        let Some(index) = self.selected_cell.filter(|&i| i < self.notebook.cells.len()) else {
             self.status = "Select a cell first".into();
             return;
         };
@@ -1516,13 +1483,9 @@ impl eframe::App for NotebookApp {
                             let count = self.notebook.cells.len();
                             if count > 0 {
                                 let start = self.find_from_cell.min(count - 1);
-                                let found = (0..count).map(|offset| (start + offset) % count).find(
-                                    |&index| {
-                                        self.notebook.cells[index]
-                                            .source_text()
-                                            .contains(&self.find_query)
-                                    },
-                                );
+                                let found = (0..count)
+                                    .map(|offset| (start + offset) % count)
+                                    .find(|&index| self.notebook.cells[index].source_text().contains(&self.find_query));
                                 if let Some(index) = found {
                                     self.selected_cell = Some(index);
                                     self.mark_session_dirty();
@@ -1539,8 +1502,7 @@ impl eframe::App for NotebookApp {
                                 let source = cell.source_text();
                                 let count = source.matches(&self.find_query).count();
                                 if count > 0 {
-                                    let updated =
-                                        source.replace(&self.find_query, &self.replace_query);
+                                    let updated = source.replace(&self.find_query, &self.replace_query);
                                     cell.set_source_text(updated);
                                     replacements += count;
                                 }
@@ -1554,11 +1516,7 @@ impl eframe::App for NotebookApp {
                             }
                         }
                     });
-                    ui.label(
-                        egui::RichText::new("Search covers code and Markdown cells.")
-                            .weak()
-                            .small(),
-                    );
+                    ui.label(egui::RichText::new("Search covers code and Markdown cells.").weak().small());
                 });
             self.find_replace_open = open;
         }
@@ -1576,48 +1534,20 @@ impl eframe::App for NotebookApp {
                         .num_columns(2)
                         .spacing([28.0, 9.0])
                         .show(ui, |ui| {
-                            ui.label("Save notebook");
-                            ui.monospace("Ctrl + S");
-                            ui.end_row();
-                            ui.label("Open notebook");
-                            ui.monospace("Ctrl + O");
-                            ui.end_row();
-                            ui.label("Run cell and select next");
-                            ui.monospace("Shift + Enter");
-                            ui.end_row();
-                            ui.label("Run selected cell without advancing");
-                            ui.monospace("Ctrl + Enter");
-                            ui.end_row();
-                            ui.label("Enter command mode");
-                            ui.monospace("Esc");
-                            ui.end_row();
-                            ui.label("Enter edit mode");
-                            ui.monospace("Enter");
-                            ui.end_row();
-                            ui.label("Duplicate selected cell");
-                            ui.monospace("Ctrl + Shift + D");
-                            ui.end_row();
-                            ui.label("Delete selected cell");
-                            ui.monospace("Ctrl + Shift + Backspace");
-                            ui.end_row();
-                            ui.label("Move selected cell up");
-                            ui.monospace("Ctrl + Alt + Up");
-                            ui.end_row();
-                            ui.label("Move selected cell down");
-                            ui.monospace("Ctrl + Alt + Down");
-                            ui.end_row();
-                            ui.label("Show this shortcuts guide");
-                            ui.monospace("F1");
-                            ui.end_row();
+                            ui.label("Save notebook"); ui.monospace("Ctrl + S"); ui.end_row();
+                            ui.label("Open notebook"); ui.monospace("Ctrl + O"); ui.end_row();
+                            ui.label("Run cell and select next"); ui.monospace("Shift + Enter"); ui.end_row();
+                            ui.label("Run selected cell without advancing"); ui.monospace("Ctrl + Enter"); ui.end_row();
+                            ui.label("Enter command mode"); ui.monospace("Esc"); ui.end_row();
+                            ui.label("Enter edit mode"); ui.monospace("Enter"); ui.end_row();
+                            ui.label("Duplicate selected cell"); ui.monospace("Ctrl + Shift + D"); ui.end_row();
+                            ui.label("Delete selected cell"); ui.monospace("Ctrl + Shift + Backspace"); ui.end_row();
+                            ui.label("Move selected cell up"); ui.monospace("Ctrl + Alt + Up"); ui.end_row();
+                            ui.label("Move selected cell down"); ui.monospace("Ctrl + Alt + Down"); ui.end_row();
+                            ui.label("Show this shortcuts guide"); ui.monospace("F1"); ui.end_row();
                         });
                     ui.separator();
-                    ui.label(
-                        egui::RichText::new(
-                            "Tip: Select a cell before using cell-management shortcuts.",
-                        )
-                        .weak()
-                        .small(),
-                    );
+                    ui.label(egui::RichText::new("Tip: Select a cell before using cell-management shortcuts.").weak().small());
                 });
             self.shortcuts_open = open;
         }
@@ -1627,11 +1557,20 @@ impl eframe::App for NotebookApp {
             let previous_theme = self.settings.theme;
             let previous_font_size = self.settings.editor_font_size;
             let previous_autosave = self.settings.autosave_seconds;
+            let detected_python = self.environment.python_path.as_ref().map(|path| path.display().to_string());
+            let detected_python_version = self.environment.python_version.clone();
+            let detected_jupyter_version = self.environment.jupyter_version.clone();
+            let detected_ipykernel = self.environment.ipykernel_available;
+            let environment_error = self.environment.jupyter_error.clone();
+            let mut browse_python = false;
+            let mut apply_python = false;
+            let mut auto_detect_python = false;
+
             egui::Window::new("NotebookX Settings")
                 .open(&mut open)
                 .collapsible(false)
-                .resizable(false)
-                .default_width(420.0)
+                .resizable(true)
+                .default_width(560.0)
                 .show(ctx, |ui| {
                     ui.heading("Appearance");
                     ui.label("Choose the look used across the notebook interface.");
@@ -1650,6 +1589,42 @@ impl eframe::App for NotebookApp {
                     });
                     ui.label(egui::RichText::new("Applies to Python code cells and the code editor text style.").weak());
                     ui.separator();
+                    ui.heading("Python environment");
+                    ui.label("Choose the Python executable that NotebookX will use for its Jupyter bridge and kernels.");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.python_path_draft)
+                            .desired_width(390.0)
+                            .hint_text(if cfg!(windows) { r"C:\Users\you\notebookx-python\Scripts\python.exe" } else { "/home/you/notebookx-python/bin/python" }));
+                        if ui.button("Browse…").clicked() {
+                            browse_python = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Test & Apply").clicked() {
+                            apply_python = true;
+                        }
+                        if ui.button("Auto-detect").clicked() {
+                            auto_detect_python = true;
+                        }
+                    });
+                    if let Some(path) = detected_python.as_deref() {
+                        ui.label(format!("Active interpreter: {path}"));
+                    } else {
+                        ui.label(egui::RichText::new("No Python interpreter detected.").color(ui.visuals().error_fg_color));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("Python: {}", detected_python_version.as_deref().unwrap_or("not available")));
+                        ui.separator();
+                        ui.label(format!("Jupyter client: {}", detected_jupyter_version.as_deref().unwrap_or("not installed")));
+                        ui.separator();
+                        ui.label(format!("ipykernel: {}", if detected_ipykernel { "installed" } else { "not installed" }));
+                    });
+                    if let Some(error) = environment_error.as_deref() {
+                        ui.label(egui::RichText::new(error).color(ui.visuals().error_fg_color).small());
+                    }
+                    ui.label(egui::RichText::new("The selected interpreter is saved with your settings. You do not need to activate its virtual environment in a terminal. Install jupyter_client and ipykernel into that interpreter if they are missing.").weak().small());
+                    ui.label(egui::RichText::new("Changing the interpreter affects kernels started afterward. Restart an already-running notebook kernel to use the new Python.").weak().small());
+                    ui.separator();
                     ui.heading("Saving");
                     ui.horizontal(|ui| {
                         ui.label("Notebook autosave interval");
@@ -1667,18 +1642,57 @@ impl eframe::App for NotebookApp {
                 });
             self.settings_open = open;
 
+            if browse_python {
+                let mut dialog = rfd::FileDialog::new().set_title("Select Python executable");
+                #[cfg(windows)]
+                {
+                    dialog = dialog.add_filter("Python executable", &["exe"]);
+                }
+                if let Some(path) = dialog.pick_file() {
+                    self.python_path_draft = path.display().to_string();
+                }
+            }
+
+            if auto_detect_python {
+                self.settings.python_executable = None;
+                self.python_path_draft.clear();
+                self.refresh_environment();
+                self.mark_session_dirty();
+                if let Some(path) = self.environment.python_path.as_ref() {
+                    self.python_path_draft = path.display().to_string();
+                    self.status = format!("Auto-detected Python: {}", path.display());
+                }
+            } else if apply_python {
+                let raw_path = self.python_path_draft.trim();
+                if raw_path.is_empty() {
+                    self.status = "Choose a Python executable or use Auto-detect".into();
+                } else {
+                    let candidate_path = PathBuf::from(raw_path);
+                    let candidate_environment = PythonEnvironment::detect_with_python(Some(&candidate_path));
+                    if let Some(resolved_path) = candidate_environment.python_path.clone() {
+                        self.settings.python_executable = Some(resolved_path.clone());
+                        self.python_path_draft = resolved_path.display().to_string();
+                        self.environment = candidate_environment;
+                        self.mark_session_dirty();
+                        self.status = if let Some(error) = self.environment.jupyter_error.as_deref() {
+                            format!("Python selected, but the Jupyter environment needs setup: {error}")
+                        } else {
+                            format!("Python interpreter selected: {}", resolved_path.display())
+                        };
+                    } else {
+                        self.status = candidate_environment.jupyter_error.unwrap_or_else(|| "Could not use the selected Python interpreter".into());
+                    }
+                }
+            }
+
             let appearance_changed = previous_theme != self.settings.theme
                 || (previous_font_size - self.settings.editor_font_size).abs() > f32::EPSILON;
             let autosave_changed = previous_autosave != self.settings.autosave_seconds;
             if autosave_changed {
                 self.mark_session_dirty();
-                self.autosave_interval =
-                    Duration::from_secs(self.settings.autosave_seconds.clamp(10, 300));
+                self.autosave_interval = Duration::from_secs(self.settings.autosave_seconds.clamp(10, 300));
                 self.last_autosave = Instant::now();
-                self.status = format!(
-                    "Autosave interval set to {} seconds",
-                    self.settings.autosave_seconds
-                );
+                self.status = format!("Autosave interval set to {} seconds", self.settings.autosave_seconds);
             }
             if appearance_changed {
                 self.mark_session_dirty();
@@ -1689,347 +1703,191 @@ impl eframe::App for NotebookApp {
 
         // Jupyter-style document header, menu bar and compact notebook toolbar.
         egui::TopBottomPanel::top("jupyter_chrome").show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(ui.visuals().panel_fill)
-                .show(ui, |ui| {
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        let (logo_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-                        ui.painter().circle_filled(
-                            logo_rect.center(),
-                            8.5,
-                            egui::Color32::from_rgb(242, 120, 36),
+            egui::Frame::new().fill(ui.visuals().panel_fill).show(ui, |ui| {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    let (logo_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(22.0, 22.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().circle_filled(
+                        logo_rect.center(),
+                        8.5,
+                        egui::Color32::from_rgb(242, 120, 36),
+                    );
+                    ui.painter().circle_filled(
+                        logo_rect.center(),
+                        3.2,
+                        ui.visuals().panel_fill,
+                    );
+                    ui.label(egui::RichText::new("NotebookX").size(19.0).strong());
+                    ui.separator();
+                    ui.label(egui::RichText::new(&title).size(16.0));
+                    if self.dirty {
+                        ui.label(
+                            egui::RichText::new("(unsaved changes)")
+                                .color(egui::Color32::from_rgb(180, 105, 25))
+                                .small(),
                         );
-                        ui.painter().circle_filled(
-                            logo_rect.center(),
-                            3.2,
-                            ui.visuals().panel_fill,
-                        );
-                        ui.label(egui::RichText::new("NotebookX").size(19.0).strong());
-                        ui.separator();
-                        ui.label(egui::RichText::new(&title).size(16.0));
-                        if self.dirty {
-                            ui.label(
-                                egui::RichText::new("(unsaved changes)")
-                                    .color(egui::Color32::from_rgb(180, 105, 25))
-                                    .small(),
-                            );
+                    } else {
+                        ui.label(egui::RichText::new("Saved").weak().small());
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let kernel_state = if self.tab_kernels.get(self.active_tab).is_some_and(Option::is_some) {
+                            "Kernel: Python 3 (ipykernel)"
                         } else {
-                            ui.label(egui::RichText::new("Saved").weak().small());
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let kernel_state = if self
-                                .tab_kernels
-                                .get(self.active_tab)
-                                .is_some_and(Option::is_some)
-                            {
-                                "Kernel: Python 3 (ipykernel)"
-                            } else {
-                                "Kernel: not started"
-                            };
-                            ui.label(egui::RichText::new(kernel_state).small().weak());
-                            ui.separator();
-                            let mode_label = if self.edit_mode {
-                                "Edit Mode"
-                            } else {
-                                "Command Mode"
-                            };
-                            ui.label(egui::RichText::new(mode_label).small().weak());
-                            ui.separator();
-                            ui.label(
-                                egui::RichText::new(format!("{} cells", self.notebook.cells.len()))
-                                    .small()
-                                    .weak(),
-                            );
-                        });
-                    });
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.menu_button("File", |ui| {
-                            if ui.button("New Notebook").clicked() {
-                                self.new_notebook_tab();
-                                ui.close_menu();
-                            }
-                            if ui.button("Open Notebook...").clicked() {
-                                self.open_notebook();
-                                ui.close_menu();
-                            }
-                            if ui.button("Open Workspace Folder...").clicked() {
-                                self.choose_workspace();
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if ui.button("Save  Ctrl+S").clicked() {
-                                self.save_notebook(false);
-                                ui.close_menu();
-                            }
-                            if ui.button("Save As...").clicked() {
-                                self.save_notebook(true);
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if ui.button("Close Notebook Tab").clicked() {
-                                let index = self.active_tab;
-                                self.request_close_tab(index);
-                                ui.close_menu();
-                            }
-                        });
-                        ui.menu_button("Edit", |ui| {
-                            if ui.button("Find and Replace...").clicked() {
-                                self.find_replace_open = true;
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if ui.button("Duplicate Selected Cell").clicked() {
-                                if let Some(index) = self.selected_cell {
-                                    self.duplicate_cell(index);
-                                }
-                                ui.close_menu();
-                            }
-                            if ui.button("Delete Selected Cell").clicked() {
-                                if let Some(index) = self.selected_cell {
-                                    self.delete_cell(index);
-                                }
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            if ui.button("Indent Selected Cell").clicked() {
-                                self.transform_selected_cell(|line| format!("    {line}"));
-                                ui.close_menu();
-                            }
-                            if ui.button("Outdent Selected Cell").clicked() {
-                                self.transform_selected_cell(|line| {
-                                    let remove =
-                                        line.chars().take_while(|c| *c == ' ').count().min(4);
-                                    line[remove..].to_owned()
-                                });
-                                ui.close_menu();
-                            }
-                            if ui.button("Comment Selected Cell").clicked() {
-                                self.transform_selected_cell(|line| {
-                                    if line.trim().is_empty() {
-                                        line.to_owned()
-                                    } else {
-                                        let indent = line.len() - line.trim_start().len();
-                                        format!("{}# {}", &line[..indent], &line[indent..])
-                                    }
-                                });
-                                ui.close_menu();
-                            }
-                            if ui.button("Uncomment Selected Cell").clicked() {
-                                self.transform_selected_cell(|line| {
-                                    let indent = line.len() - line.trim_start().len();
-                                    let trimmed = &line[indent..];
-                                    if let Some(rest) = trimmed.strip_prefix("# ") {
-                                        format!("{}{}", &line[..indent], rest)
-                                    } else if let Some(rest) = trimmed.strip_prefix('#') {
-                                        format!(
-                                            "{}{}",
-                                            &line[..indent],
-                                            rest.strip_prefix(' ').unwrap_or(rest)
-                                        )
-                                    } else {
-                                        line.to_owned()
-                                    }
-                                });
-                                ui.close_menu();
-                            }
-                        });
-                        ui.menu_button("View", |ui| {
-                            if ui.button("Python Environment Details").clicked() {
-                                self.refresh_environment();
-                                ui.close_menu();
-                            }
-                            if ui.button("Keyboard Shortcuts").clicked() {
-                                self.shortcuts_open = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("Settings...").clicked() {
-                                self.settings_open = true;
-                                ui.close_menu();
-                            }
-                        });
-                        ui.menu_button("Run", |ui| {
-                            if ui.button("Run Selected Cell  Shift+Enter").clicked() {
-                                self.run_selected_and_advance();
-                                ui.close_menu();
-                            }
-                            if ui.button("Run All Cells").clicked() {
-                                self.run_all_cells();
-                                ui.close_menu();
-                            }
-                            if ui.button("Clear All Outputs").clicked() {
-                                self.clear_all_outputs();
-                                ui.close_menu();
-                            }
-                        });
-                        ui.menu_button("Kernel", |ui| {
-                            let running = self
-                                .tab_kernels
-                                .get(self.active_tab)
-                                .is_some_and(Option::is_some);
-                            if !running {
-                                if ui.button("Start Kernel").clicked() {
-                                    self.start_kernel();
-                                    ui.close_menu();
-                                }
-                            } else {
-                                if ui.button("Restart Kernel...").clicked() {
-                                    self.restart_kernel();
-                                    ui.close_menu();
-                                }
-                                if ui.button("Shut Down Kernel").clicked() {
-                                    self.stop_kernel();
-                                    ui.close_menu();
-                                }
-                            }
-                            if ui.button("Refresh Python Environment").clicked() {
-                                self.refresh_environment();
-                                ui.close_menu();
-                            }
-                        });
-                        ui.menu_button("Settings", |ui| {
-                            if ui.button("NotebookX Settings...").clicked() {
-                                self.settings_open = true;
-                                ui.close_menu();
-                            }
-                        });
-                        ui.menu_button("Help", |ui| {
-                            if ui.button("Keyboard Shortcuts").clicked() {
-                                self.shortcuts_open = true;
-                                ui.close_menu();
-                            }
-                            if ui.button("About NotebookX").clicked() {
-                                self.status = "NotebookX | Native Jupyter notebook client".into();
-                                ui.close_menu();
-                            }
-                        });
-                    });
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .button("Save")
-                            .on_hover_text("Save notebook (Ctrl+S)")
-                            .clicked()
-                        {
-                            self.save_notebook(false);
-                        }
-                        if ui
-                            .button("+ Code")
-                            .on_hover_text("Insert a new code cell")
-                            .clicked()
-                        {
-                            self.add_cell("code");
-                        }
-                        if ui
-                            .button("Move Up")
-                            .on_hover_text("Move selected cell up")
-                            .clicked()
-                        {
-                            if let Some(index) = self.selected_cell {
-                                self.move_cell(index, -1);
-                            }
-                        }
-                        if ui
-                            .button("Move Down")
-                            .on_hover_text("Move selected cell down")
-                            .clicked()
-                        {
-                            if let Some(index) = self.selected_cell {
-                                self.move_cell(index, 1);
-                            }
-                        }
-                        if ui
-                            .button("Run")
-                            .on_hover_text(
-                                "Run selected cell and select the next cell (Shift+Enter)",
-                            )
-                            .clicked()
-                        {
-                            self.run_selected_and_advance();
-                        }
-                        if ui.button("Run All").clicked() {
-                            self.run_all_cells();
-                        }
-                        if self
-                            .tab_kernels
-                            .get(self.active_tab)
-                            .is_some_and(Option::is_some)
-                        {
-                            if ui
-                                .button("Stop Kernel")
-                                .on_hover_text("Shut down kernel")
-                                .clicked()
-                            {
-                                self.stop_kernel();
-                            }
-                            if ui
-                                .button("Restart")
-                                .on_hover_text("Restart kernel")
-                                .clicked()
-                            {
-                                self.restart_kernel();
-                            }
-                        } else if ui.button("Start Kernel").clicked() {
-                            self.start_kernel();
-                        }
+                            "Kernel: not started"
+                        };
+                        ui.label(egui::RichText::new(kernel_state).small().weak());
                         ui.separator();
-                        let mut cell_type = self
-                            .selected_cell
-                            .and_then(|index| self.notebook.cells.get(index))
-                            .map(|cell| {
-                                (if cell.cell_type == "markdown" {
-                                    "Markdown"
-                                } else if cell.cell_type == "raw" {
-                                    "Raw"
-                                } else {
-                                    "Code"
-                                })
-                                .to_owned()
-                            })
-                            .unwrap_or_else(|| "Code".to_owned());
-                        let previous_cell_type = cell_type.clone();
-                        egui::ComboBox::from_id_salt("jupyter_cell_type")
-                            .selected_text(&cell_type)
-                            .width(104.0)
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut cell_type, "Code".to_owned(), "Code");
-                                ui.selectable_value(
-                                    &mut cell_type,
-                                    "Markdown".to_owned(),
-                                    "Markdown",
-                                );
-                                ui.selectable_value(&mut cell_type, "Raw".to_owned(), "Raw");
-                            });
-                        if cell_type != previous_cell_type {
-                            if let Some(index) = self
-                                .selected_cell
-                                .filter(|&i| i < self.notebook.cells.len())
-                            {
-                                self.notebook.cells[index].cell_type = cell_type.to_lowercase();
-                                self.dirty = true;
-                                self.mark_session_dirty();
-                            }
-                        }
+                        let mode_label = if self.edit_mode { "Edit Mode" } else { "Command Mode" };
+                        ui.label(egui::RichText::new(mode_label).small().weak());
                         ui.separator();
-                        if ui
-                            .small_button("Find")
-                            .on_hover_text("Find and replace in this notebook")
-                            .clicked()
-                        {
-                            self.find_replace_open = true;
-                        }
-                        if ui
-                            .button("Shortcuts")
-                            .on_hover_text("Keyboard shortcuts and settings")
-                            .clicked()
-                        {
-                            self.shortcuts_open = true;
-                        }
+                        ui.label(egui::RichText::new(format!("{} cells", self.notebook.cells.len())).small().weak());
                     });
-                    ui.add_space(2.0);
                 });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.menu_button("File", |ui| {
+                        if ui.button("New Notebook").clicked() { self.new_notebook_tab(); ui.close_menu(); }
+                        if ui.button("Open Notebook...").clicked() { self.open_notebook(); ui.close_menu(); }
+                        if ui.button("Open Workspace Folder...").clicked() { self.choose_workspace(); ui.close_menu(); }
+                        ui.separator();
+                        if ui.button("Save  Ctrl+S").clicked() { self.save_notebook(false); ui.close_menu(); }
+                        if ui.button("Save As...").clicked() { self.save_notebook(true); ui.close_menu(); }
+                        ui.separator();
+                        if ui.button("Close Notebook Tab").clicked() {
+                            let index = self.active_tab;
+                            self.request_close_tab(index);
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button("Edit", |ui| {
+                        if ui.button("Find and Replace...").clicked() { self.find_replace_open = true; ui.close_menu(); }
+                        ui.separator();
+                        if ui.button("Duplicate Selected Cell").clicked() {
+                            if let Some(index) = self.selected_cell { self.duplicate_cell(index); }
+                            ui.close_menu();
+                        }
+                        if ui.button("Delete Selected Cell").clicked() {
+                            if let Some(index) = self.selected_cell { self.delete_cell(index); }
+                            ui.close_menu();
+                        }
+                        ui.separator();
+                        if ui.button("Indent Selected Cell").clicked() {
+                            self.transform_selected_cell(|line| format!("    {line}"));
+                            ui.close_menu();
+                        }
+                        if ui.button("Outdent Selected Cell").clicked() {
+                            self.transform_selected_cell(|line| {
+                                let remove = line.chars().take_while(|c| *c == ' ').count().min(4);
+                                line[remove..].to_owned()
+                            });
+                            ui.close_menu();
+                        }
+                        if ui.button("Comment Selected Cell").clicked() {
+                            self.transform_selected_cell(|line| {
+                                if line.trim().is_empty() { line.to_owned() }
+                                else {
+                                    let indent = line.len() - line.trim_start().len();
+                                    format!("{}# {}", &line[..indent], &line[indent..])
+                                }
+                            });
+                            ui.close_menu();
+                        }
+                        if ui.button("Uncomment Selected Cell").clicked() {
+                            self.transform_selected_cell(|line| {
+                                let indent = line.len() - line.trim_start().len();
+                                let trimmed = &line[indent..];
+                                if let Some(rest) = trimmed.strip_prefix("# ") { format!("{}{}", &line[..indent], rest) }
+                                else if let Some(rest) = trimmed.strip_prefix('#') { format!("{}{}", &line[..indent], rest.strip_prefix(' ').unwrap_or(rest)) }
+                                else { line.to_owned() }
+                            });
+                            ui.close_menu();
+                        }
+                    });
+                    ui.menu_button("View", |ui| {
+                        if ui.button("Python Environment Details").clicked() {
+                            self.refresh_environment();
+                            ui.close_menu();
+                        }
+                        if ui.button("Keyboard Shortcuts").clicked() { self.shortcuts_open = true; ui.close_menu(); }
+                        if ui.button("Settings...").clicked() { self.settings_open = true; ui.close_menu(); }
+                    });
+                    ui.menu_button("Run", |ui| {
+                        if ui.button("Run Selected Cell  Shift+Enter").clicked() {
+                            self.run_selected_and_advance();
+                            ui.close_menu();
+                        }
+                        if ui.button("Run All Cells").clicked() { self.run_all_cells(); ui.close_menu(); }
+                        if ui.button("Clear All Outputs").clicked() { self.clear_all_outputs(); ui.close_menu(); }
+                    });
+                    ui.menu_button("Kernel", |ui| {
+                        let running = self.tab_kernels.get(self.active_tab).is_some_and(Option::is_some);
+                        if !running {
+                            if ui.button("Start Kernel").clicked() { self.start_kernel(); ui.close_menu(); }
+                        } else {
+                            if ui.button("Restart Kernel...").clicked() { self.restart_kernel(); ui.close_menu(); }
+                            if ui.button("Shut Down Kernel").clicked() { self.stop_kernel(); ui.close_menu(); }
+                        }
+                        if ui.button("Refresh Python Environment").clicked() { self.refresh_environment(); ui.close_menu(); }
+                    });
+                    ui.menu_button("Settings", |ui| {
+                        if ui.button("NotebookX Settings...").clicked() { self.settings_open = true; ui.close_menu(); }
+                    });
+                    ui.menu_button("Help", |ui| {
+                        if ui.button("Keyboard Shortcuts").clicked() { self.shortcuts_open = true; ui.close_menu(); }
+                        if ui.button("About NotebookX").clicked() {
+                            self.status = "NotebookX | Native Jupyter notebook client".into();
+                            ui.close_menu();
+                        }
+                    });
+                });
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Save").on_hover_text("Save notebook (Ctrl+S)").clicked() { self.save_notebook(false); }
+                    if ui.button("+ Code").on_hover_text("Insert a new code cell").clicked() { self.add_cell("code"); }
+                    if ui.button("Move Up").on_hover_text("Move selected cell up").clicked() {
+                        if let Some(index) = self.selected_cell { self.move_cell(index, -1); }
+                    }
+                    if ui.button("Move Down").on_hover_text("Move selected cell down").clicked() {
+                        if let Some(index) = self.selected_cell { self.move_cell(index, 1); }
+                    }
+                    if ui.button("Run").on_hover_text("Run selected cell and select the next cell (Shift+Enter)").clicked() {
+                        self.run_selected_and_advance();
+                    }
+                    if ui.button("Run All").clicked() { self.run_all_cells(); }
+                    if self.tab_kernels.get(self.active_tab).is_some_and(Option::is_some) {
+                        if ui.button("Stop Kernel").on_hover_text("Shut down kernel").clicked() { self.stop_kernel(); }
+                        if ui.button("Restart").on_hover_text("Restart kernel").clicked() { self.restart_kernel(); }
+                    } else if ui.button("Start Kernel").clicked() { self.start_kernel(); }
+                    ui.separator();
+                    let mut cell_type = self.selected_cell
+                        .and_then(|index| self.notebook.cells.get(index))
+                        .map(|cell| (if cell.cell_type == "markdown" { "Markdown" } else if cell.cell_type == "raw" { "Raw" } else { "Code" }).to_owned())
+                        .unwrap_or_else(|| "Code".to_owned());
+                    let previous_cell_type = cell_type.clone();
+                    egui::ComboBox::from_id_salt("jupyter_cell_type")
+                        .selected_text(&cell_type)
+                        .width(104.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut cell_type, "Code".to_owned(), "Code");
+                            ui.selectable_value(&mut cell_type, "Markdown".to_owned(), "Markdown");
+                            ui.selectable_value(&mut cell_type, "Raw".to_owned(), "Raw");
+                        });
+                    if cell_type != previous_cell_type {
+                        if let Some(index) = self.selected_cell.filter(|&i| i < self.notebook.cells.len()) {
+                            self.notebook.cells[index].cell_type = cell_type.to_lowercase();
+                            self.dirty = true;
+                            self.mark_session_dirty();
+                        }
+                    }
+                    ui.separator();
+                    if ui.small_button("Find").on_hover_text("Find and replace in this notebook").clicked() { self.find_replace_open = true; }
+                    if ui.button("Shortcuts").on_hover_text("Keyboard shortcuts and settings").clicked() { self.shortcuts_open = true; }
+                });
+                ui.add_space(2.0);
+            });
         });
 
         egui::TopBottomPanel::top("document_tabs").show(ctx, |ui| {
@@ -2081,11 +1939,9 @@ impl eframe::App for NotebookApp {
                 ui.separator();
                 ui.label(&self.status);
                 ui.label(
-                    egui::RichText::new(
-                        "Shift+Enter run | Esc command mode | Enter edit mode | Ctrl+S save",
-                    )
-                    .weak()
-                    .small(),
+                    egui::RichText::new("Shift+Enter run | Esc command mode | Enter edit mode | Ctrl+S save")
+                        .weak()
+                        .small(),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
@@ -2133,15 +1989,11 @@ impl eframe::App for NotebookApp {
                                     .map(|n| n.to_string_lossy().to_string())
                                     .unwrap_or_else(|| entry.display().to_string());
                                 if entry.is_dir() {
-                                    if ui
-                                        .selectable_label(false, format!("Folder  {name}"))
-                                        .clicked()
+                                    if ui.selectable_label(false, format!("Folder  {name}")).clicked()
                                     {
                                         requested_folder = Some(entry.clone());
                                     }
-                                } else if ui
-                                    .selectable_label(false, format!("Notebook  {name}"))
-                                    .clicked()
+                                } else if ui.selectable_label(false, format!("Notebook  {name}")).clicked()
                                 {
                                     requested_open = Some(entry.clone());
                                 }
@@ -2564,6 +2416,7 @@ impl eframe::App for NotebookApp {
     }
 }
 
+
 fn char_offset_to_byte(source: &str, char_offset: usize) -> usize {
     source
         .char_indices()
@@ -2579,9 +2432,7 @@ where
     source
         .split_inclusive('\n')
         .map(|line| {
-            let (body, newline) = line
-                .strip_suffix('\n')
-                .map_or((line, ""), |body| (body, "\n"));
+            let (body, newline) = line.strip_suffix('\n').map_or((line, ""), |body| (body, "\n"));
             format!("{}{newline}", transform(body))
         })
         .collect()
@@ -2589,61 +2440,20 @@ where
 
 fn python_completions(prefix: &str) -> Vec<&'static str> {
     const WORDS: &[&str] = &[
-        "abs",
-        "all",
-        "any",
-        "append",
-        "bool",
-        "break",
-        "class",
-        "continue",
-        "def",
-        "dict",
-        "elif",
-        "else",
-        "enumerate",
-        "except",
-        "False",
-        "filter",
-        "finally",
-        "float",
-        "for",
-        "from",
-        "if",
-        "import",
-        "in",
-        "input",
-        "int",
-        "isinstance",
-        "lambda",
-        "len",
-        "list",
-        "map",
-        "max",
-        "min",
-        "None",
-        "not",
-        "open",
-        "print",
-        "range",
-        "return",
-        "set",
-        "str",
-        "sum",
-        "True",
-        "try",
-        "tuple",
-        "while",
-        "with",
-        "zip",
+        "abs", "all", "any", "append", "bool", "break", "class", "continue",
+        "def", "dict", "elif", "else", "enumerate", "except", "False", "filter",
+        "finally", "float", "for", "from", "if", "import", "in", "input",
+        "int", "isinstance", "lambda", "len", "list", "map", "max", "min",
+        "None", "not", "open", "print", "range", "return", "set", "str",
+        "sum", "True", "try", "tuple", "while", "with", "zip",
     ];
     let needle = prefix.to_ascii_lowercase();
-    WORDS
-        .iter()
+    WORDS.iter()
         .copied()
         .filter(|word| word.trim_start().to_ascii_lowercase().starts_with(&needle))
         .collect()
 }
+
 
 #[cfg(test)]
 mod workspace_state_tests {
@@ -2669,20 +2479,18 @@ mod workspace_state_tests {
                 theme: ThemeChoice::Light,
                 editor_font_size: 16.0,
                 autosave_seconds: 60,
+                python_executable: Some(PathBuf::from("/opt/notebookx-python/bin/python")),
             },
         };
 
         let encoded = serde_json::to_string(&state).expect("workspace state should serialize");
-        let decoded: WorkspaceState =
-            serde_json::from_str(&encoded).expect("workspace state should deserialize");
+        let decoded: WorkspaceState = serde_json::from_str(&encoded).expect("workspace state should deserialize");
         assert_eq!(decoded.tabs.len(), 1);
         assert!(decoded.tabs[0].dirty);
-        assert_eq!(
-            decoded.tabs[0].notebook.cells[0].source_text(),
-            "# preserved session"
-        );
+        assert_eq!(decoded.tabs[0].notebook.cells[0].source_text(), "# preserved session");
         assert_eq!(decoded.settings.theme, ThemeChoice::Light);
         assert_eq!(decoded.settings.autosave_seconds, 60);
+        assert_eq!(decoded.settings.python_executable, Some(PathBuf::from("/opt/notebookx-python/bin/python")));
     }
 
     #[test]
@@ -2701,9 +2509,23 @@ mod workspace_state_tests {
 
     #[test]
     fn old_or_partial_settings_use_safe_defaults() {
-        let settings: AppSettings =
-            serde_json::from_str("{}").expect("defaults should deserialize");
+        let settings: AppSettings = serde_json::from_str("{}").expect("defaults should deserialize");
         assert_eq!(settings.theme, ThemeChoice::Light);
         assert_eq!(settings.autosave_seconds, 30);
+        assert!(settings.python_executable.is_none());
+    }
+}
+
+#[cfg(test)]
+mod command_line_path_tests {
+    use super::is_notebook_path;
+    use std::path::Path;
+
+    #[test]
+    fn recognizes_notebook_extensions_case_insensitively() {
+        assert!(is_notebook_path(Path::new("analysis.ipynb")));
+        assert!(is_notebook_path(Path::new("ANALYSIS.IPYNB")));
+        assert!(!is_notebook_path(Path::new("analysis.py")));
+        assert!(!is_notebook_path(Path::new("notebook.ipynb.txt")));
     }
 }

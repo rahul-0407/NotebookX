@@ -7,6 +7,7 @@ Requires: jupyter_client and ipykernel in the current Python environment.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
@@ -52,24 +53,39 @@ def main() -> int:
         bufsize=1,
     )
     try:
-        started = send(process, {"command": "start", "kernel": "python3"})
+        selected_python = str(Path(sys.executable).resolve())
+        started = send(
+            process,
+            {
+                "command": "start",
+                "kernel": "notebookx-selected-interpreter-smoke",
+                "python_executable": selected_python,
+            },
+        )
         assert started.get("ok") is True, started
 
         executed = send(
             process,
             {
                 "command": "execute",
-                "code": "notebookx_bridge_probe = 42\nprint(notebookx_bridge_probe)",
+                "code": "import sys\nnotebookx_bridge_probe = 42\nprint(notebookx_bridge_probe)\nprint('PYTHON_EXE=' + sys.executable)",
             },
         )
         assert executed.get("ok") is True, executed
         outputs = executed.get("outputs", [])
         assert isinstance(outputs, list), executed
-        assert any(
-            item.get("output_type") == "stream" and "42" in item.get("text", "")
+        stream_text = "\n".join(
+            item.get("text", "")
             for item in outputs
-            if isinstance(item, dict)
-        ), executed
+            if isinstance(item, dict) and item.get("output_type") == "stream"
+        )
+        assert "42" in stream_text, executed
+        python_line = next((line.strip() for line in stream_text.splitlines() if line.startswith("PYTHON_EXE=")), "")
+        actual_python = python_line.partition("=")[2]
+        assert actual_python, executed
+        assert os.path.normcase(os.path.realpath(actual_python)) == os.path.normcase(os.path.realpath(selected_python)), (
+            f"Kernel started with {actual_python!r}, expected selected interpreter {selected_python!r}"
+        )
 
         completion = send(
             process,
@@ -126,7 +142,7 @@ def main() -> int:
         process.stdin.flush()
         process.wait(timeout=10)
         assert process.returncode == 0, process.returncode
-        print("Jupyter bridge smoke test passed: start, execute, error output, namespace/module/built-in completion, Unicode offsets, shutdown")
+        print("Jupyter bridge smoke test passed: selected interpreter, start, execute, error output, namespace/module/built-in completion, Unicode offsets, shutdown")
         return 0
     finally:
         if process.poll() is None:
