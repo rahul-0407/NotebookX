@@ -23,24 +23,17 @@ To uninstall the installer build, use **Windows Settings → Apps → Installed 
 
 ### Set up Python once
 
-Create a dedicated environment in PowerShell:
+The packaged application includes a setup helper, so you do not need to type PowerShell commands:
 
-```powershell
-py -3 -m venv "$env:USERPROFILE\notebookx-python"
-& "$env:USERPROFILE\notebookx-python\Scripts\Activate.ps1"
-python -m pip install --upgrade pip
-python -m pip install jupyter_client ipykernel
-```
+1. Open NotebookX and go to **Settings → Python environment**.
+2. Click **Set up Python for NotebookX** and allow the helper to finish.
+3. Return to NotebookX, click **Auto-detect**, then **Test & Apply**.
 
-You do **not** need to activate this environment every time you open NotebookX. In **Settings → Python environment**, use **Browse…** to select:
+The helper creates `%USERPROFILE%\notebookx-python` and installs `jupyter_client` and `ipykernel` into it. The installer also adds **Start Menu → NotebookX → Set up Python for NotebookX**. For the portable ZIP, the same `setup-python.ps1` helper is included beside `NotebookX.exe`.
 
-```text
-%USERPROFILE%\notebookx-python\Scripts\python.exe
-```
+If Python itself is not installed, the helper explains how to install Python 3.10 or newer. You do not need to activate the environment each time you open NotebookX. The selected interpreter is saved and reused by subsequent launches.
 
-Click **Test & Apply**. NotebookX saves the selected executable and uses it for the Jupyter bridge and the Python kernel. No separate kernelspec registration command is required. You can also use **Auto-detect** to try the current environment, the `notebookx-python` folder, common `.venv`/`venv` folders, and Python on PATH / the `py.exe` launcher.
-
-If you choose a different Python installation, install `jupyter_client` and `ipykernel` into that exact interpreter. Settings displays a message when either dependency is missing.
+The packaged release executable uses the Windows GUI subsystem and should not open a separate Command Prompt window. Debug builds launched with `cargo run` may still use the developer terminal.
 
 ## Python detection and IntelliSense
 

@@ -78,18 +78,13 @@ impl Notebook {
     }
 }
 
+
 /// Write beside the destination, then replace it. On Windows, rename does not
 /// replace an existing file, so rotate the old file to a temporary backup and
 /// roll it back if the final rename fails.
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let file_name = path
-        .file_name()
-        .context("notebook path has no file name")?
-        .to_string_lossy();
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let file_name = path.file_name().context("notebook path has no file name")?.to_string_lossy();
     let suffix = std::process::id();
     let temp_path = parent.join(format!(".{file_name}.{suffix}.tmp"));
     let backup_path = parent.join(format!(".{file_name}.{suffix}.bak"));
@@ -203,11 +198,7 @@ mod tests {
     fn save_replaces_an_existing_notebook_without_losing_content() {
         let mut notebook = Notebook::new();
         notebook.cells[0].set_source_text("first".into());
-        let path = std::env::temp_dir().join(format!(
-            "notebookx-save-{}-{}.ipynb",
-            std::process::id(),
-            unique_test_suffix()
-        ));
+        let path = std::env::temp_dir().join(format!("notebookx-save-{}-{}.ipynb", std::process::id(), unique_test_suffix()));
         notebook.save(&path).unwrap();
         notebook.cells[0].set_source_text("second".into());
         notebook.save(&path).unwrap();
@@ -226,9 +217,6 @@ mod tests {
     }
 
     fn unique_test_suffix() -> u128 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
     }
 }

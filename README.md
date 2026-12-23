@@ -15,7 +15,7 @@ After a versioned GitHub Release is published, use these direct downloads:
 
 All assets are attached to the same [GitHub Release](https://github.com/rahul-0407/NotebookX/releases/latest). Download checksums from `SHA256SUMS.txt` in the same release. These links become active after the first release is published. Until then, test builds are available from [GitHub Actions](https://github.com/rahul-0407/NotebookX/actions) and may expire.
 
-Python is not bundled. On first launch, configure an interpreter containing `jupyter_client` and `ipykernel` in **Settings → Python environment**.
+Python is not bundled. On Windows, use **Settings → Python environment → Set up Python for NotebookX** (or the Start Menu setup shortcut) to create a dedicated environment and install `jupyter_client` and `ipykernel`. On Linux, install those packages into a Python environment and select it in Settings.
 
 ## Features
 
@@ -63,7 +63,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 To uninstall the setup build, use **Windows Settings → Apps → Installed apps → NotebookX**. For the portable/manual package, use **Start Menu → NotebookX → Uninstall NotebookX**. Your notebooks and saved settings are preserved.
 
-Configure the Python interpreter once in **Settings → Python environment**. See [README-WINDOWS.md](README-WINDOWS.md) for Windows-specific Python setup and troubleshooting.
+The installer includes the Python setup helper. Open **Settings → Python environment → Set up Python for NotebookX**, let it finish, then click **Auto-detect** and **Test & Apply**. The same helper is available from the Start Menu. See [README-WINDOWS.md](README-WINDOWS.md) for details.
 
 ## Python setup (required for code execution)
 
@@ -84,16 +84,7 @@ Open NotebookX, go to **Settings → Python environment**, click **Auto-detect**
 
 ### Windows
 
-In PowerShell, create and prepare an environment:
-
-```powershell
-py -3 -m venv "$env:USERPROFILE\notebookx-python"
-& "$env:USERPROFILE\notebookx-python\Scripts\Activate.ps1"
-python -m pip install --upgrade pip
-python -m pip install jupyter_client ipykernel
-```
-
-In **Settings → Python environment**, browse to `%USERPROFILE%\notebookx-python\Scripts\python.exe` and click **Test & Apply**. A separate kernelspec registration command is not required. For full Windows-specific setup and troubleshooting, see [README-WINDOWS.md](README-WINDOWS.md).
+No terminal setup is required for the packaged app. Open **Settings → Python environment → Set up Python for NotebookX**. The included helper creates `%USERPROFILE%\notebookx-python` and installs `jupyter_client` and `ipykernel`. When it finishes, return to Settings, click **Auto-detect**, then **Test & Apply**. A separate kernelspec registration command is not required. For troubleshooting, see [README-WINDOWS.md](README-WINDOWS.md).
 
 ### Interpreter discovery and selection
 
@@ -103,9 +94,9 @@ The selected absolute interpreter path is stored in NotebookX's local workspace 
 
 ## First use
 
-1. Install Python and the Jupyter bridge packages as described above.
-2. Launch NotebookX.
-3. Open **Settings → Python environment**, select and test the interpreter.
+1. Launch NotebookX.
+2. On Windows, open **Settings → Python environment → Set up Python for NotebookX**. On Linux, select a Python environment with `jupyter_client` and `ipykernel` installed.
+3. Click **Auto-detect**, then **Test & Apply**.
 4. Create a notebook or open an existing `.ipynb` file.
 5. Start the kernel and run a Python cell with `Shift+Enter`.
 

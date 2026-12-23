@@ -316,9 +316,7 @@ impl KernelSession {
             python_executable: None,
         })?;
         if !response.ok {
-            return Err(anyhow!(response
-                .error
-                .unwrap_or_else(|| "Completion request failed".into())));
+            return Err(anyhow!(response.error.unwrap_or_else(|| "Completion request failed".into())));
         }
         Ok(KernelCompletion {
             matches: response.matches,
@@ -434,10 +432,7 @@ mod tests {
         };
         let encoded = serde_json::to_value(request).unwrap();
         assert_eq!(encoded["command"], "start");
-        assert_eq!(
-            encoded["python_executable"],
-            "/opt/notebookx-python/bin/python"
-        );
+        assert_eq!(encoded["python_executable"], "/opt/notebookx-python/bin/python");
     }
 
     #[test]

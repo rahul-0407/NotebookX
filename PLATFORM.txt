@@ -1,4 +1,5 @@
-Shared NotebookX 0.3.0 Rust source.
-This archive is the Linux distribution source package.
-The Windows distribution is packaged separately from the same shared source.
+NotebookX 0.3.0 unified repository source.
+This repository contains the shared Rust application and packaging/build configuration for Linux x64 and Windows x64.
+GitHub Actions builds and tests both platforms from this single source tree.
+Windows release builds use the GUI subsystem and bundle the Python setup helper.
 Python interpreter selection is configured in Settings and persisted per user.

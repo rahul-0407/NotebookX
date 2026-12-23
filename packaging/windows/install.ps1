@@ -3,11 +3,15 @@ $ErrorActionPreference = 'Stop'
 $SourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ExeSource = Join-Path $SourceDir 'NotebookX.exe'
 $IconSource = Join-Path $SourceDir 'NotebookX.ico'
+$PythonSetupSource = Join-Path $SourceDir 'setup-python.ps1'
 if (-not (Test-Path -LiteralPath $ExeSource -PathType Leaf)) {
     throw 'NotebookX.exe was not found beside install.ps1. Extract the complete Windows archive first.'
 }
 if (-not (Test-Path -LiteralPath $IconSource -PathType Leaf)) {
     throw 'NotebookX.ico is missing from the package. Re-download the complete Windows archive.'
+}
+if (-not (Test-Path -LiteralPath $PythonSetupSource -PathType Leaf)) {
+    throw 'setup-python.ps1 is missing from the package. Re-download the complete Windows archive.'
 }
 
 $InstallDir = Join-Path $env:LOCALAPPDATA 'Programs\NotebookX'
@@ -22,6 +26,7 @@ if ($Existing) {
 
 Copy-Item -LiteralPath $ExeSource -Destination (Join-Path $InstallDir 'NotebookX.exe') -Force
 Copy-Item -LiteralPath $IconSource -Destination (Join-Path $InstallDir 'NotebookX.ico') -Force
+Copy-Item -LiteralPath $PythonSetupSource -Destination (Join-Path $InstallDir 'setup-python.ps1') -Force
 $ReadmeSource = Join-Path $SourceDir 'README.md'
 if (Test-Path -LiteralPath $ReadmeSource) {
     Copy-Item -LiteralPath $ReadmeSource -Destination (Join-Path $InstallDir 'README.md') -Force
@@ -43,6 +48,15 @@ $StartShortcut.WorkingDirectory = $InstallDir
 $StartShortcut.IconLocation = "$IconPath,0"
 $StartShortcut.Description = 'Native desktop application for Jupyter notebooks'
 $StartShortcut.Save()
+
+$PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+$PythonSetupShortcut = $WshShell.CreateShortcut((Join-Path $StartMenuDir 'Set up Python for NotebookX.lnk'))
+$PythonSetupShortcut.TargetPath = $PowerShellExe
+$PythonSetupShortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $InstallDir 'setup-python.ps1')`""
+$PythonSetupShortcut.WorkingDirectory = $InstallDir
+$PythonSetupShortcut.IconLocation = "$IconPath,0"
+$PythonSetupShortcut.Description = 'Create a Python environment and install Jupyter dependencies for NotebookX'
+$PythonSetupShortcut.Save()
 
 if ($DesktopDir -and (Test-Path -LiteralPath $DesktopDir)) {
     $DesktopShortcut = $WshShell.CreateShortcut((Join-Path $DesktopDir 'NotebookX.lnk'))
@@ -90,6 +104,6 @@ Write-Host 'NotebookX 0.3.0 was installed for the current Windows user.' -Foregr
 Write-Host "Start Menu: $StartMenuDir"
 Write-Host "Application: $ExePath"
 Write-Host ''
-Write-Host 'Open NotebookX, choose Settings > Python environment, select the Python environment containing jupyter_client and ipykernel, then choose Test & Apply.'
+Write-Host 'Run Start Menu > NotebookX > Set up Python for NotebookX once, then open NotebookX > Settings > Python environment > Auto-detect > Test & Apply.'
 Write-Host 'The selected Python interpreter is saved. You do not need to activate its virtual environment each time.'
 Write-Host 'NotebookX was added to the .ipynb Open with menu; your existing default application was not changed.'
