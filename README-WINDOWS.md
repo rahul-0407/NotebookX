@@ -4,16 +4,16 @@ Windows distribution of NotebookX. This is a separate platform package; the Linu
 
 ## Install the prebuilt Windows application
 
-1. Download `notebookx-windows-x64` from the successful [GitHub Actions](https://github.com/rahul-0407/NotebookX/actions) workflow or the Windows asset attached to a published [GitHub Release](https://github.com/rahul-0407/NotebookX/releases).
-2. Extract the ZIP archive.
-3. Open PowerShell in the extracted folder and run:
+**Recommended installer:** Download [`NotebookX-Setup-x64.exe`](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-Setup-x64.exe) from the latest GitHub Release and run it. The installer is per-user, does not require administrator access, creates a Start Menu shortcut and optionally creates a Desktop shortcut. It registers **Open with NotebookX** for `.ipynb` files without replacing your current default application.
+
+**Portable/manual alternative:** Download [`NotebookX-windows-x64.zip`](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-windows-x64.zip), extract it, open PowerShell in the extracted folder and run:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\install.ps1
 ```
 
-The installer is per-user and does not require administrator privileges. It installs NotebookX to `%LOCALAPPDATA%\Programs\NotebookX`, creates Start Menu and Desktop shortcuts, and adds an **Open with NotebookX** entry for `.ipynb` files without replacing your current default application. To uninstall, use **Start Menu → NotebookX → Uninstall NotebookX**. Your notebooks and saved settings in `%APPDATA%\NotebookX\` are preserved.
+To uninstall the installer build, use **Windows Settings → Apps → Installed apps → NotebookX**. For the portable/manual package, use **Start Menu → NotebookX → Uninstall NotebookX**. Your notebooks and saved settings are preserved.
 
 ## Requirements
 - Windows 10/11 x64

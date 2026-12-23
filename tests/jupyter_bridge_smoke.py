@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -41,19 +42,36 @@ def send(process: subprocess.Popen[str], request: dict[str, object]) -> dict[str
     return response
 
 
+def selected_python_launch_path() -> str:
+    """Return the venv entry point, not sys.executable's resolved base path."""
+    if sys.prefix != sys.base_prefix:
+        if os.name == "nt":
+            candidate = Path(sys.prefix) / "Scripts" / "python.exe"
+        else:
+            candidate = Path(sys.prefix) / "bin" / "python"
+        if candidate.is_file():
+            return os.path.abspath(candidate)
+    return os.path.abspath(sys.executable)
+
+
 def main() -> int:
     bridge = read_bridge()
+    # Start the bridge through the same venv launcher used for the kernel.
+    # sys.executable can point at the base interpreter on Unix even while
+    # sys.prefix identifies the active virtual environment.
+    selected_python = selected_python_launch_path()
     process = subprocess.Popen(
-        [sys.executable, "-u", "-c", bridge],
+        [selected_python, "-u", "-c", bridge],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         bufsize=1,
+        start_new_session=(os.name != "nt"),
+        creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0),
     )
     try:
-        selected_python = str(Path(sys.executable).resolve())
         started = send(
             process,
             {
@@ -68,7 +86,7 @@ def main() -> int:
             process,
             {
                 "command": "execute",
-                "code": "import sys\nnotebookx_bridge_probe = 42\nprint(notebookx_bridge_probe)\nprint('PYTHON_EXE=' + sys.executable)",
+                "code": "import sys, ipykernel_launcher\nnotebookx_bridge_probe = 42\nprint(notebookx_bridge_probe)\nprint('PYTHON_EXE=' + sys.executable)\nprint('PYTHON_PREFIX=' + sys.prefix)",
             },
         )
         assert executed.get("ok") is True, executed
@@ -83,8 +101,13 @@ def main() -> int:
         python_line = next((line.strip() for line in stream_text.splitlines() if line.startswith("PYTHON_EXE=")), "")
         actual_python = python_line.partition("=")[2]
         assert actual_python, executed
-        assert os.path.normcase(os.path.realpath(actual_python)) == os.path.normcase(os.path.realpath(selected_python)), (
-            f"Kernel started with {actual_python!r}, expected selected interpreter {selected_python!r}"
+        prefix_line = next((line.strip() for line in stream_text.splitlines() if line.startswith("PYTHON_PREFIX=")), "")
+        actual_prefix = prefix_line.partition("=")[2]
+        # sys.prefix in the parent test process is the selected environment
+        # prefix for both venvs and base Python installations on all platforms.
+        expected_prefix = sys.prefix
+        assert os.path.normcase(os.path.abspath(actual_prefix)) == os.path.normcase(os.path.abspath(expected_prefix)), (
+            f"Kernel used prefix {actual_prefix!r}, expected selected environment {expected_prefix!r}; executable={actual_python!r}"
         )
 
         completion = send(
@@ -146,8 +169,32 @@ def main() -> int:
         return 0
     finally:
         if process.poll() is None:
-            process.kill()
-            process.wait(timeout=10)
+            # Ask the bridge to shut down its managed kernel before terminating
+            # it. This prevents orphaned Python kernels when an assertion fails.
+            try:
+                if process.stdin is not None:
+                    process.stdin.write(json.dumps({"command": "shutdown"}) + "\n")
+                    process.stdin.flush()
+                process.wait(timeout=15)
+            except Exception:
+                if process.poll() is None:
+                    try:
+                        if os.name == "nt":
+                            subprocess.run(
+                                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                check=False,
+                            )
+                        else:
+                            os.killpg(process.pid, signal.SIGTERM)
+                    except (OSError, ProcessLookupError):
+                        pass
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
 
 
 if __name__ == "__main__":

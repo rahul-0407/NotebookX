@@ -1,0 +1,14 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=NotebookX
+GenericName=Jupyter Notebook Editor
+Comment=Native desktop application for Jupyter notebooks
+Exec=notebookx %F
+TryExec=notebookx
+Icon=notebookx
+Terminal=false
+StartupNotify=true
+Categories=Development;Education;Science;IDE;
+Keywords=Python;Jupyter;Notebook;Data Science;
+MimeType=application/x-ipynb+json;

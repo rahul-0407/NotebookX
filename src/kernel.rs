@@ -9,8 +9,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const BRIDGE: &str = r#"
-import json, sys, traceback
+import json, os, shutil, sys, tempfile, traceback
 from jupyter_client import KernelManager
+from jupyter_client.kernelspec import KernelSpecManager
 
 # The Rust process exchanges UTF-8 JSON over pipes on both platforms.
 for _stream in (sys.stdin, sys.stdout):
@@ -21,10 +22,80 @@ for _stream in (sys.stdin, sys.stdout):
 
 km = None
 kc = None
+kernel_spec_root = None
+kernel_log_path = None
+
+
+def remove_kernel_log():
+    global kernel_log_path
+    if kernel_log_path:
+        try:
+            os.remove(kernel_log_path)
+        except OSError:
+            pass
+        kernel_log_path = None
+
+
+def kernel_log_tail():
+    if not kernel_log_path:
+        return ""
+    try:
+        with open(kernel_log_path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - 12000), os.SEEK_SET)
+            return handle.read().decode("utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def remove_temporary_kernel_spec():
+    global kernel_spec_root
+    if kernel_spec_root:
+        shutil.rmtree(kernel_spec_root, ignore_errors=True)
+        kernel_spec_root = None
+
+
+def create_selected_interpreter_manager(selected_python):
+    """Build a normal, discoverable kernelspec for the selected interpreter.
+
+    Use Jupyter's public KernelSpecManager API instead of assigning the private
+    KernelManager._kernel_spec attribute. This keeps interpreter selection
+    compatible with Jupyter Client versions that manage kernelspec lookup.
+    """
+    global kernel_spec_root
+    kernel_name = "notebookx-selected-python"
+    kernel_spec_root = tempfile.mkdtemp(prefix="notebookx-kernelspec-")
+    spec_dir = os.path.join(kernel_spec_root, kernel_name)
+    os.makedirs(spec_dir, exist_ok=True)
+    spec = {
+        "argv": [
+            os.path.abspath(selected_python),
+            "-m",
+            "ipykernel_launcher",
+            "-f",
+            "{connection_file}",
+        ],
+        "display_name": "Python 3 (NotebookX selected interpreter)",
+        "language": "python",
+        "metadata": {},
+    }
+    with open(os.path.join(spec_dir, "kernel.json"), "w", encoding="utf-8") as handle:
+        json.dump(spec, handle, ensure_ascii=True, indent=2)
+    spec_manager = KernelSpecManager(
+        kernel_dirs=[kernel_spec_root],
+        ensure_native_kernel=False,
+    )
+    return KernelManager(
+        kernel_name=kernel_name,
+        kernel_spec_manager=spec_manager,
+    )
+
 
 def send(obj):
     sys.stdout.write(json.dumps(obj, ensure_ascii=True) + "\n")
     sys.stdout.flush()
+
 
 for raw in sys.stdin:
     try:
@@ -32,22 +103,44 @@ for raw in sys.stdin:
         command = req.get("command")
         if command == "start":
             if km is None:
-                km = KernelManager(kernel_name=req.get("kernel", "python3"))
                 selected_python = req.get("python_executable")
                 if selected_python:
-                    # Ensure the kernel itself uses the interpreter selected in
-                    # NotebookX, even when the app was launched from a desktop
-                    # menu without the virtual environment on PATH.
-                    from jupyter_client.kernelspec import KernelSpec
-                    km._kernel_spec = KernelSpec(
-                        argv=[selected_python, "-m", "ipykernel_launcher", "-f", "{connection_file}"],
-                        display_name="Python 3 (NotebookX selected interpreter)",
-                        language="python",
+                    km = create_selected_interpreter_manager(selected_python)
+                else:
+                    km = KernelManager(kernel_name=req.get("kernel", "python3"))
+                try:
+                    # Keep kernel stderr in a temporary file rather than a pipe:
+                    # this cannot block if a verbose kernel writes during startup.
+                    kernel_log = tempfile.NamedTemporaryFile(
+                        prefix="notebookx-kernel-", suffix=".log", delete=False
                     )
-                km.start_kernel()
-                kc = km.blocking_client()
-                kc.start_channels()
-                kc.wait_for_ready(timeout=30)
+                    kernel_log_path = kernel_log.name
+                    try:
+                        km.start_kernel(stderr=kernel_log)
+                    finally:
+                        kernel_log.close()
+                    kc = km.blocking_client()
+                    kc.start_channels()
+                    kc.wait_for_ready(timeout=60)
+                except Exception as exc:
+                    if kc is not None:
+                        try:
+                            kc.stop_channels()
+                        except Exception:
+                            pass
+                    kc = None
+                    if km is not None:
+                        try:
+                            km.shutdown_kernel(now=True)
+                        except Exception:
+                            pass
+                    km = None
+                    details = kernel_log_tail()
+                    remove_kernel_log()
+                    remove_temporary_kernel_spec()
+                    if details:
+                        raise RuntimeError(f"{exc}\nKernel stderr:\n{details}") from exc
+                    raise
             send({"ok": True, "message": "Kernel ready"})
         elif command == "execute":
             if kc is None:
@@ -102,6 +195,10 @@ for raw in sys.stdin:
             except Exception as exc:
                 send({"ok": False, "error": str(exc), "traceback": traceback.format_exc()})
             finally:
+                kc = None
+                km = None
+                remove_kernel_log()
+                remove_temporary_kernel_spec()
                 break
         else:
             raise ValueError("Unknown bridge command")
@@ -219,7 +316,9 @@ impl KernelSession {
             python_executable: None,
         })?;
         if !response.ok {
-            return Err(anyhow!(response.error.unwrap_or_else(|| "Completion request failed".into())));
+            return Err(anyhow!(response
+                .error
+                .unwrap_or_else(|| "Completion request failed".into())));
         }
         Ok(KernelCompletion {
             matches: response.matches,
@@ -335,7 +434,10 @@ mod tests {
         };
         let encoded = serde_json::to_value(request).unwrap();
         assert_eq!(encoded["command"], "start");
-        assert_eq!(encoded["python_executable"], "/opt/notebookx-python/bin/python");
+        assert_eq!(
+            encoded["python_executable"],
+            "/opt/notebookx-python/bin/python"
+        );
     }
 
     #[test]

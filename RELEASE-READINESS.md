@@ -1,31 +1,36 @@
 # NotebookX 0.3.0 — Release Readiness
 
-## Included in this milestone
-- Jupyter Notebook-inspired title/header, menu row, compact toolbar and notebook cell prompts.
-- File, Edit, View, Run, Kernel, Settings and Help menus wired to existing actions.
-- Code/Markdown/Raw cell type selection in the toolbar.
-- Jupyter-style `In [ ]:` and `Out [ ]:` prompts with command/edit mode interactions.
-- Workspace restoration, persistent themes/settings, kernel-backed completions and cross-platform notebook saving.
-- Python interpreter selector in Settings with Browse, Test & Apply and Auto-detect.
-- Persisted interpreter path with backward-compatible settings deserialization.
-- Kernel bridge and Python kernel both use the selected interpreter, rather than trusting a kernelspec that may point to another Python.
-- Cross-platform smoke test verifies that the running kernel's `sys.executable` matches the selected executable.
+## Release packages prepared by GitHub Actions
+- Linux x64 portable archive: `NotebookX-linux-x64.tar.gz` (includes the per-user installer and uninstaller).
+- Debian-family Linux package: `NotebookX-linux-x64.deb` (system package install; requires administrator privileges).
+- Windows x64 portable/manual package: `NotebookX-windows-x64.zip`.
+- Windows x64 per-user installer: `NotebookX-Setup-x64.exe` (Inno Setup, no administrator privileges required).
+- `SHA256SUMS.txt` containing SHA-256 checksums for all release assets.
 
-## Required release validation
-- Run `cargo fmt --check`, `cargo check --locked` and `cargo test --locked` on Linux and Windows.
-- Run `python tests/jupyter_bridge_smoke.py` with `jupyter_client` and `ipykernel` installed.
-- In Settings, browse to a different Python environment, Test & Apply, close/reopen NotebookX, and verify the saved path remains selected.
-- Test a selected Python environment that has `ipykernel` installed but whose default registered kernelspec points to another interpreter; verify `import sys; print(sys.executable)` shows the selected executable.
-- Test the missing-package message and install the dependencies into the selected interpreter.
-- Manually test menus, file operations, cell-type changes, command/edit mode, Shift+Enter, outputs and multi-tab operation.
-- Verify workspace restoration, autosave, and Windows replacement-save behavior.
-- Test the release executable on clean machines with Python/Jupyter dependencies installed.
+## Release package formats
+- Linux: `NotebookX-linux-x64.tar.gz` (per-user installer) and `NotebookX-linux-x64.deb` (Debian package).
+- Windows: `NotebookX-windows-x64.zip` (portable/manual installer) and `NotebookX-Setup-x64.exe` (per-user Inno Setup installer).
+- `SHA256SUMS.txt` is generated from all release assets.
+- A single tag-triggered release job publishes both platforms together.
 
-## Known gaps vs the full Jupyter Notebook application
-- This is a native egui implementation inspired by Jupyter Notebook 7, not a pixel-identical browser UI.
-- It does not host the Jupyter Server web application, CodeMirror editor, JupyterLab extension system, debugger, real-time collaboration, terminal, widget manager or full MIME renderer.
-- IntelliSense is requested explicitly from the cell UI; it is not yet a live caret popup.
-- Kernel processes are restarted when the app is reopened.
-- AppImage/MSI-style installers, signing and clean-machine installation tests remain release tasks.
+## CI validation
+- Separate Linux and Windows matrix builds.
+- `cargo fmt --check`, `cargo check --locked`, and `cargo test --locked` on both platforms.
+- Jupyter bridge smoke test using a real Jupyter kernel.
+- Linux and Windows packages are uploaded as separate workflow artifacts.
+- A single release job downloads both matrix artifacts and publishes every package to one versioned GitHub Release.
+- Version tags must match the version in `Cargo.toml` (for example, `v0.3.0`).
 
-A ZIP integrity check or Python bridge smoke test is not a substitute for compiling and running the Rust GUI on each target OS.
+## Before declaring a stable release
+- Test the Linux portable installer and `.deb` package on a clean Kali/Debian-based machine.
+- Test the Windows Setup executable and portable ZIP on a clean Windows 10/11 x64 machine.
+- Verify Python interpreter selection, Jupyter kernel startup, notebook file associations, saving, multi-tab behaviour and uninstall.
+- Verify `SHA256SUMS.txt` against downloaded assets.
+- Confirm no user notebooks or settings are deleted by uninstallers.
+
+## Known limitations
+- Python is not bundled. Users configure a Python interpreter containing `jupyter_client` and `ipykernel` in NotebookX Settings.
+- Linux release formats are `.tar.gz` and `.deb`; AppImage is not included in this release workflow.
+- Windows installer is not code-signed yet; Windows SmartScreen may show an unknown-publisher warning.
+- The UI is a native egui notebook client inspired by Jupyter Notebook, not the browser-based Jupyter Notebook frontend or its extension ecosystem.
+- Actual clean-machine GUI testing is required; CI compilation and bridge tests do not guarantee every target desktop environment works.

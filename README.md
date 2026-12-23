@@ -6,14 +6,16 @@ A lightweight native Jupyter notebook desktop application built with Rust and eg
 
 ## Downloads
 
-Permanent Linux and Windows downloads will be attached separately to [GitHub Releases](https://github.com/rahul-0407/NotebookX/releases). Until a release is published, the latest CI packages can be downloaded from a successful run in [GitHub Actions](https://github.com/rahul-0407/NotebookX/actions). Actions artifacts are temporary and expire after the workflow's retention period; they are not permanent release links.
+After a versioned GitHub Release is published, use these direct downloads:
 
-| Platform | Package produced by CI |
-|---|---|
-| Linux x64 | `notebookx-linux-x64.tar.gz` |
-| Windows x64 | `notebookx-windows-x64.zip` |
+| Platform | Installer / package | Portable package |
+|---|---|---|
+| Linux x64 | [Debian package (.deb)](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-linux-x64.deb) | [Portable archive (.tar.gz)](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-linux-x64.tar.gz) |
+| Windows x64 | [Setup installer (.exe)](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-Setup-x64.exe) | [Portable/manual ZIP](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-windows-x64.zip) |
 
-The Linux and Windows packages are separate downloads. NotebookX currently uses the system's Python installation; Python is not bundled inside the application package.
+All assets are attached to the same [GitHub Release](https://github.com/rahul-0407/NotebookX/releases/latest). Download checksums from `SHA256SUMS.txt` in the same release. These links become active after the first release is published. Until then, test builds are available from [GitHub Actions](https://github.com/rahul-0407/NotebookX/actions) and may expire.
+
+Python is not bundled. On first launch, configure an interpreter containing `jupyter_client` and `ipykernel` in **Settings → Python environment**.
 
 ## Features
 
@@ -29,33 +31,37 @@ The Linux and Windows packages are separate downloads. NotebookX currently uses 
 
 ## Install the prebuilt Linux application
 
-1. Open the successful Linux build in [GitHub Actions](https://github.com/rahul-0407/NotebookX/actions) and download `notebookx-linux-x64` from the **Artifacts** section. For a permanent download, use the Linux asset attached to a published [GitHub Release](https://github.com/rahul-0407/NotebookX/releases).
-2. Extract the archive. In a terminal, change into the extracted folder.
-3. Run the per-user installer:
+**Debian / Ubuntu / Kali (recommended):** download [`NotebookX-linux-x64.deb`](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-linux-x64.deb) from the latest GitHub Release and install it with:
+
+```bash
+sudo apt install ./NotebookX-linux-x64.deb
+```
+
+Launch **NotebookX** from your application menu. To remove the Debian package, run `sudo apt remove notebookx`. Your home-directory notebooks and NotebookX settings are not removed by package removal.
+
+**Portable per-user installation:** download [`NotebookX-linux-x64.tar.gz`](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-linux-x64.tar.gz), extract it, then run:
 
 ```bash
 chmod +x install.sh
 ./install.sh
 ```
 
-The installer places the application under `~/.local/opt/notebookx/`, adds a `NotebookX` application-menu entry, and installs a terminal wrapper at `~/.local/bin/notebookx`. It does not require `sudo`. If `~/.local/bin` is not on your `PATH`, the desktop-menu entry still works; reopen your terminal or add that directory to `PATH` to use the `notebookx` command.
+This installs NotebookX under `~/.local/opt/notebookx/`, adds a `NotebookX` application-menu entry and installs a terminal wrapper at `~/.local/bin/notebookx`. It does not require `sudo`. If `~/.local/bin` is not on your `PATH`, the desktop-menu entry still works. Remove the per-user installation with `./uninstall.sh` from the extracted archive.
 
-After installation, open **NotebookX → Settings → Python environment**, select the Python environment containing `jupyter_client` and `ipykernel`, and choose **Test & Apply**. The interpreter path is saved, so you can open NotebookX from the application menu without activating a terminal environment first.
-
-To remove the application, run `./uninstall.sh` from the extracted archive. This removes the installed application and its launchers but preserves your notebooks and `~/.config/notebookx/` settings. The installer registers `.ipynb` as an available **Open With** option; it does not change your default notebook application.
+After either installation, open **NotebookX → Settings → Python environment**, select the Python environment containing `jupyter_client` and `ipykernel`, and choose **Test & Apply**. The selected interpreter is remembered, so you do not need to activate a virtual environment each time you launch NotebookX. The installer registers `.ipynb` as an available **Open With** option; it does not change your default notebook application.
 
 ## Install the prebuilt Windows application
 
-1. Download `notebookx-windows-x64` from the successful Windows workflow's **Artifacts** section, or download the Windows asset from a published [GitHub Release](https://github.com/rahul-0407/NotebookX/releases).
-2. Extract the ZIP archive.
-3. Right-click the extracted folder, open it in PowerShell, and run:
+**Recommended installer:** Download [`NotebookX-Setup-x64.exe`](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-Setup-x64.exe) from the latest GitHub Release and run it. The installer is per-user, does not require administrator access, creates a Start Menu shortcut and can create a Desktop shortcut. It registers **Open with NotebookX** for `.ipynb` files without changing your current default application.
+
+**Portable/manual alternative:** Download [`NotebookX-windows-x64.zip`](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-windows-x64.zip), extract it, open PowerShell in the extracted folder, then run:
 
 ```powershell
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\install.ps1
 ```
 
-The per-user installer places NotebookX under `%LOCALAPPDATA%\Programs\NotebookX`, creates Start Menu and Desktop shortcuts, and adds **Open with NotebookX** for `.ipynb` files without changing your existing default application. Administrator access is not required. To uninstall, use **Start Menu → NotebookX → Uninstall NotebookX** or run `uninstall.ps1` from the extracted archive. Your notebooks and `%APPDATA%\NotebookX\` settings are preserved.
+To uninstall the setup build, use **Windows Settings → Apps → Installed apps → NotebookX**. For the portable/manual package, use **Start Menu → NotebookX → Uninstall NotebookX**. Your notebooks and saved settings are preserved.
 
 Configure the Python interpreter once in **Settings → Python environment**. See [README-WINDOWS.md](README-WINDOWS.md) for Windows-specific Python setup and troubleshooting.
 
@@ -74,7 +80,7 @@ python -m pip install --upgrade pip
 python -m pip install jupyter_client ipykernel
 ```
 
-Open NotebookX, go to **Settings → Python environment**, browse to `~/notebookx-python/bin/python`, and click **Test & Apply**. NotebookX saves the selected executable. You do not need to activate the virtual environment every time you launch the app. A separate `jupyter kernelspec install` command is not required; NotebookX starts the kernel directly with the selected interpreter.
+Open NotebookX, go to **Settings → Python environment**, click **Auto-detect** (or browse to `~/notebookx-python/bin/python`), and click **Test & Apply**. NotebookX saves the selected launcher path, including the virtual-environment `bin/python` path. After this one-time setup, you can run `cargo run` or open NotebookX from the desktop menu without first running `source ~/notebookx-python/bin/activate`. If you previously selected the system interpreter in an older build, click **Auto-detect** once to replace that saved selection. A separate `jupyter kernelspec install` command is not required; NotebookX starts the kernel directly with the selected interpreter.
 
 ### Windows
 
