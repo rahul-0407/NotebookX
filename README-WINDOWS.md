@@ -18,20 +18,14 @@ To uninstall the installer build, use **Windows Settings → Apps → Installed 
 ## Requirements
 - Windows 10/11 x64
 - Rust stable toolchain (only when building from source)
-- Python 3.10 or newer is recommended
-- `jupyter_client` and `ipykernel` installed in the Python environment selected in NotebookX
+- Python 3.10 or newer is required; NotebookX attempts a per-user `winget` installation if it is missing. `jupyter_client` and `ipykernel` do not need to be installed beforehand.
+- An internet connection is needed only when NotebookX has to install the Jupyter packages for the first time.
 
-### Set up Python once
+### Automatic first-run Python setup
 
-The packaged application includes a setup helper, so you do not need to type PowerShell commands:
+On first launch, NotebookX checks whether the selected or detected Python can start a Jupyter kernel. If not, it creates `%USERPROFILE%\notebookx-python`, installs `jupyter_client` and `ipykernel` in the background, saves that interpreter, and reuses it on future launches. You do not need to open Settings, run PowerShell, select Python, or repeat the setup.
 
-1. Open NotebookX and go to **Settings → Python environment**.
-2. Click **Set up Python for NotebookX** and allow the helper to finish.
-3. Return to NotebookX, click **Auto-detect**, then **Test & Apply**.
-
-The helper creates `%USERPROFILE%\notebookx-python` and installs `jupyter_client` and `ipykernel` into it. The installer also adds **Start Menu → NotebookX → Set up Python for NotebookX**. For the portable ZIP, the same `setup-python.ps1` helper is included beside `NotebookX.exe`.
-
-If Python itself is not installed, the helper explains how to install Python 3.10 or newer. You do not need to activate the environment each time you open NotebookX. The selected interpreter is saved and reused by subsequent launches.
+NotebookX does not modify an existing system Python installation. If Python 3.10+ is missing, it attempts a silent per-user installation with Windows Package Manager (`winget`) when available. If `winget` is unavailable or blocked by policy, install Python once and reopen NotebookX. Advanced interpreter selection remains available in Settings but is optional for normal use.
 
 The packaged release executable uses the Windows GUI subsystem and should not open a separate Command Prompt window. Debug builds launched with `cargo run` may still use the developer terminal.
 

@@ -257,7 +257,13 @@ pub struct KernelSession {
 
 impl KernelSession {
     pub fn start(python: &Path, kernel_name: &str) -> Result<Self> {
-        let mut child = Command::new(python)
+        let mut command = Command::new(python);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = command
             .args(["-u", "-c", BRIDGE])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

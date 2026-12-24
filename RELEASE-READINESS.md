@@ -29,7 +29,7 @@
 - Confirm no user notebooks or settings are deleted by uninstallers.
 
 ## Known limitations
-- Python is not bundled. Users configure a Python interpreter containing `jupyter_client` and `ipykernel` in NotebookX Settings.
+- Python itself is not bundled. First launch automatically provisions a per-user Jupyter environment from an installed Python 3.10+ interpreter; verify this flow on clean Windows and Linux machines. The first dependency install requires internet access.
 - Linux release formats are `.tar.gz` and `.deb`; AppImage is not included in this release workflow.
 - Windows installer is not code-signed yet; Windows SmartScreen may show an unknown-publisher warning.
 - The UI is a native egui notebook client inspired by Jupyter Notebook, not the browser-based Jupyter Notebook frontend or its extension ecosystem.

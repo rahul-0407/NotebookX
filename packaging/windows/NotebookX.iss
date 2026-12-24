@@ -34,13 +34,11 @@ Name: "desktopicon"; Description: "Create a Desktop shortcut"; GroupDescription:
 [Files]
 Source: "package\windows-package\NotebookX.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "package\windows-package\NotebookX.ico"; DestDir: "{app}"; Flags: ignoreversion
-Source: "package\windows-package\setup-python.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "package\windows-package\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\NotebookX"; Filename: "{app}\NotebookX.exe"; WorkingDir: "{app}"; IconFilename: "{app}\NotebookX.ico"
-Name: "{autoprograms}\NotebookX\Set up Python for NotebookX"; Filename: "powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\setup-python.ps1"""; WorkingDir: "{app}"; IconFilename: "{app}\NotebookX.ico"
 Name: "{autodesktop}\NotebookX"; Filename: "{app}\NotebookX.exe"; WorkingDir: "{app}"; IconFilename: "{app}\NotebookX.ico"; Tasks: desktopicon
 
 [Registry]

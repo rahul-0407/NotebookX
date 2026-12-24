@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::env;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -93,15 +94,25 @@ impl PythonEnvironment {
             return Self::probe_selected(path);
         }
 
+        let mut first_usable = None;
         let mut last_error = None;
         for candidate in python_candidates() {
             if !candidate.is_file() {
                 continue;
             }
-            match Self::probe_selected(&candidate) {
-                environment if environment.python_path.is_some() => return environment,
-                environment => last_error = environment.jupyter_error,
+            let environment = Self::probe_selected(&candidate);
+            if environment.is_ready() {
+                return environment;
             }
+            if environment.python_path.is_some() && first_usable.is_none() {
+                first_usable = Some(environment.clone());
+            } else if environment.python_path.is_none() {
+                last_error = environment.jupyter_error;
+            }
+        }
+
+        if let Some(environment) = first_usable {
+            return environment;
         }
 
         Self {
@@ -114,6 +125,96 @@ impl PythonEnvironment {
 
     pub fn detect() -> Self {
         Self::detect_with_python(None)
+    }
+
+    /// True when this interpreter can run both the Jupyter bridge and a Python kernel.
+    pub fn is_ready(&self) -> bool {
+        self.python_path.is_some() && self.jupyter_client_available && self.ipykernel_available
+    }
+
+    /// Ensure NotebookX has a per-user Python environment with its kernel dependencies.
+    /// Existing working environments are reused. If none is ready, a managed venv is
+    /// created from an installed Python and populated automatically.
+    pub fn ensure_managed(preferred: Option<&Path>) -> Result<Self, String> {
+        if let Some(path) = preferred {
+            let selected = Self::probe_selected(path);
+            if selected.is_ready() {
+                return Ok(selected);
+            }
+        }
+
+        // Prefer an already-created NotebookX environment so launches after the first
+        // setup are fast and do not require network access.
+        let managed_dir = managed_environment_dir()?;
+        let managed_python = venv_python(&managed_dir);
+        if managed_python.is_file() {
+            let managed = Self::probe_selected(&managed_python);
+            if managed.is_ready() {
+                return Ok(managed);
+            }
+            install_jupyter_dependencies(&managed_python)?;
+            let repaired = Self::probe_selected(&managed_python);
+            return if repaired.is_ready() {
+                Ok(repaired)
+            } else {
+                Err(repaired.jupyter_error.unwrap_or_else(|| {
+                    "NotebookX could not verify jupyter_client and ipykernel after setup.".into()
+                }))
+            };
+        }
+
+        let bootstrap = bootstrap_python(preferred).ok_or_else(|| {
+            "Python 3.10 or newer was not found. Install Python once, then reopen NotebookX; the Jupyter environment will be prepared automatically."
+                .to_owned()
+        })?;
+
+        if managed_dir.exists() {
+            std::fs::remove_dir_all(&managed_dir).map_err(|error| {
+                format!(
+                    "Could not prepare the NotebookX Python folder {}: {error}",
+                    managed_dir.display()
+                )
+            })?;
+        }
+        if let Some(parent) = managed_dir.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                format!(
+                    "Could not create the NotebookX data folder {}: {error}",
+                    parent.display()
+                )
+            })?;
+        }
+
+        let create = quiet_command(&bootstrap)
+            .args(["-m", "venv"])
+            .arg(&managed_dir)
+            .output()
+            .map_err(|error| format!("Could not create the managed Python environment: {error}"))?;
+        if !create.status.success() {
+            return Err(format!(
+                "Could not create NotebookX's Python environment using {}. {}",
+                bootstrap.display(),
+                command_output_detail(&create.stderr, &create.stdout)
+            ));
+        }
+
+        let managed_python = venv_python(&managed_dir);
+        if !managed_python.is_file() {
+            return Err(format!(
+                "Python did not create the expected environment at {}",
+                managed_python.display()
+            ));
+        }
+        install_jupyter_dependencies(&managed_python)?;
+        let ready = Self::probe_selected(&managed_python);
+        if ready.is_ready() {
+            Ok(ready)
+        } else {
+            Err(ready.jupyter_error.unwrap_or_else(|| {
+                "NotebookX's Python environment was created, but Jupyter dependencies could not be verified."
+                    .into()
+            }))
+        }
     }
 
     fn probe_selected(path: &Path) -> Self {
@@ -132,7 +233,7 @@ impl PythonEnvironment {
             };
         }
 
-        let output = match Command::new(&path).args(["-c", PYTHON_PROBE]).output() {
+        let output = match quiet_command(&path).args(["-c", PYTHON_PROBE]).output() {
             Ok(output) => output,
             Err(error) => {
                 return Self {
@@ -258,6 +359,143 @@ fn venv_python(prefix: &Path) -> PathBuf {
     }
 }
 
+fn managed_environment_dir() -> Result<PathBuf, String> {
+    user_home_dir()
+        .map(PathBuf::from)
+        .map(|home| home.join("notebookx-python"))
+        .ok_or_else(|| {
+            "Could not determine the current user's home folder for the NotebookX Python environment."
+                .into()
+        })
+}
+
+fn bootstrap_python(preferred: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(path) = preferred {
+        candidates.push(absolute_path_preserving_symlinks(path));
+    }
+
+    #[cfg(windows)]
+    if let Some(path) = find_python_launcher() {
+        candidates.push(path);
+    }
+    if let Some(path) = find_command(&["python3", "python"]) {
+        candidates.push(path);
+    }
+
+    let installed = candidates.into_iter().find(|candidate| {
+        if !candidate.is_file() {
+            return false;
+        }
+        quiet_command(candidate)
+            .args([
+                "-c",
+                "import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)",
+            ])
+            .output()
+            .is_ok_and(|output| output.status.success())
+    });
+    if installed.is_some() {
+        return installed;
+    }
+
+    #[cfg(windows)]
+    {
+        return install_python_with_winget();
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+#[cfg(windows)]
+fn install_python_with_winget() -> Option<PathBuf> {
+    // If Python is genuinely absent, make a best-effort per-user installation
+    // on Windows systems that include Microsoft's winget package manager.
+    let output = quiet_command("winget.exe")
+        .args([
+            "install",
+            "--id",
+            "Python.Python.3.13",
+            "--exact",
+            "--scope",
+            "user",
+            "--silent",
+            "--accept-package-agreements",
+            "--accept-source-agreements",
+            "--disable-interactivity",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    let home = user_home_dir().map(PathBuf::from)?;
+    let local_app_data = env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("AppData").join("Local"));
+    for version in ["Python313", "Python312", "Python311", "Python310"] {
+        let candidate = local_app_data
+            .join("Programs")
+            .join("Python")
+            .join(version)
+            .join("python.exe");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    find_python_launcher()
+}
+
+fn quiet_command<S: AsRef<OsStr>>(program: S) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
+}
+
+fn install_jupyter_dependencies(python: &Path) -> Result<(), String> {
+    // Some stripped-down Python distributions omit pip from the initial venv.
+    // ensurepip is harmless when pip is already present, so try it before install.
+    let _ = quiet_command(python)
+        .args(["-m", "ensurepip", "--upgrade"])
+        .output();
+    let output = quiet_command(python)
+        .args([
+            "-m",
+            "pip",
+            "install",
+            "--disable-pip-version-check",
+            "jupyter_client",
+            "ipykernel",
+        ])
+        .output()
+        .map_err(|error| {
+            format!("Could not run pip for the NotebookX Python environment: {error}")
+        })?;
+    if !output.status.success() {
+        return Err(format!(
+            "Could not install NotebookX's Jupyter dependencies. Check the internet connection and try again. {}",
+            command_output_detail(&output.stderr, &output.stdout)
+        ));
+    }
+    Ok(())
+}
+
+fn command_output_detail(stderr: &[u8], stdout: &[u8]) -> String {
+    let detail = String::from_utf8_lossy(stderr).trim().to_owned();
+    if !detail.is_empty() {
+        detail.chars().take(1600).collect()
+    } else {
+        String::from_utf8_lossy(stdout).trim().chars().take(1600).collect()
+    }
+}
+
 fn python_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
 
@@ -304,7 +542,7 @@ fn sibling_jupyter(python: &Path) -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn find_python_launcher() -> Option<PathBuf> {
-    let output = Command::new("py.exe")
+    let output = quiet_command("py.exe")
         .args(["-3", "-c", "import sys; print(sys.executable)"])
         .output()
         .ok()?;
@@ -319,9 +557,17 @@ fn find_command(candidates: &[&str]) -> Option<PathBuf> {
     let search_path = env::var_os("PATH")?;
     #[cfg(windows)]
     let extensions = env::var_os("PATHEXT")
-        .map(|value| value.to_string_lossy().split(';').map(str::to_owned).collect::<Vec<_>>())
+        .map(|value| {
+            value
+                .to_string_lossy()
+                .split(';')
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
         .filter(|items| items.iter().any(|extension| !extension.is_empty()))
-        .unwrap_or_else(|| vec![".COM".into(), ".EXE".into(), ".BAT".into(), ".CMD".into()]);
+        .unwrap_or_else(|| {
+            vec![".COM".into(), ".EXE".into(), ".BAT".into(), ".CMD".into()]
+        });
 
     for directory in env::split_paths(&search_path) {
         for candidate in candidates {
@@ -358,6 +604,17 @@ fn find_command(candidates: &[&str]) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readiness_requires_a_python_path_and_both_jupyter_components() {
+        let mut environment = PythonEnvironment::default();
+        assert!(!environment.is_ready());
+        environment.python_path = Some(PathBuf::from("python"));
+        environment.jupyter_client_available = true;
+        assert!(!environment.is_ready());
+        environment.ipykernel_available = true;
+        assert!(environment.is_ready());
+    }
 
     #[cfg(unix)]
     #[test]

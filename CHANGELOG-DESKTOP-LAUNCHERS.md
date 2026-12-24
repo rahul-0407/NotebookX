@@ -24,4 +24,4 @@ The application accepts `.ipynb` paths as command-line arguments. The Linux desk
 
 ## Python environment
 
-The launchers start the application directly. NotebookX loads the previously selected absolute Python interpreter from its per-user settings, so users do not need to activate the virtual environment in the launcher process. The first launch still requires selecting an interpreter with `jupyter_client` and `ipykernel` installed in **Settings → Python environment**.
+The launchers start the application directly. NotebookX loads the previously selected absolute Python interpreter from its per-user settings, so users do not need to activate the virtual environment in the launcher process. If a working Jupyter environment is not already available, NotebookX prepares its managed Python environment automatically on first launch.

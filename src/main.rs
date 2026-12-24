@@ -1,29 +1,4 @@
 #![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
-#[cfg(target_os = "windows")]
-fn launch_windows_python_setup() -> std::io::Result<()> {
-    let executable = std::env::current_exe()?;
-    let mut candidates = Vec::new();
-    if let Some(directory) = executable.parent() {
-        candidates.push(directory.join("setup-python.ps1"));
-    }
-    if let Ok(directory) = std::env::current_dir() {
-        candidates.push(directory.join("packaging").join("windows").join("setup-python.ps1"));
-    }
-    let script = candidates
-        .into_iter()
-        .find(|candidate| candidate.is_file())
-        .ok_or_else(|| std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "setup-python.ps1 was not found beside NotebookX or in the source packaging folder",
-        ))?;
-
-    std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(script)
-        .spawn()
-        .map(|_| ())
-}
-
 mod environment;
 mod kernel;
 mod notebook;
@@ -37,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 fn is_notebook_path(path: &Path) -> bool {
@@ -69,6 +45,7 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| {
             let mut app = NotebookApp::default();
             app.restore_workspace();
+            app.begin_python_setup();
             for path in notebook_arguments.into_iter().filter(|path| path.is_file()) {
                 app.open_notebook_path(path);
             }
@@ -284,6 +261,9 @@ struct NotebookApp {
     edit_mode: bool,
     selected_editor_id: Option<egui::Id>,
     focused_editor_id: Option<egui::Id>,
+    python_setup_receiver: Option<Receiver<Result<PythonEnvironment, String>>>,
+    python_setup_started: bool,
+    python_setup_status: String,
 }
 
 impl Default for NotebookApp {
@@ -334,11 +314,88 @@ impl Default for NotebookApp {
             edit_mode: false,
             selected_editor_id: None,
             focused_editor_id: None,
+            python_setup_receiver: None,
+            python_setup_started: false,
+            python_setup_status: String::new(),
         }
     }
 }
 
 impl NotebookApp {
+    fn begin_python_setup(&mut self) {
+        if self.python_setup_started || self.python_setup_receiver.is_some() {
+            return;
+        }
+        if self.environment.is_ready() {
+            if self.settings.python_executable.is_none() {
+                if let Some(path) = self.environment.python_path.clone() {
+                    self.settings.python_executable = Some(path.clone());
+                    self.python_path_draft = path.display().to_string();
+                    self.mark_session_dirty();
+                }
+            }
+            self.python_setup_status = "Python environment ready".into();
+            return;
+        }
+
+        self.python_setup_started = true;
+        self.python_setup_status =
+            "Preparing Python and installing Jupyter kernel components…".into();
+        self.status = "First-run setup: preparing the Python environment…".into();
+        let preferred = self
+            .settings
+            .python_executable
+            .clone()
+            .or_else(|| self.environment.python_path.clone());
+        let (sender, receiver) = mpsc::channel();
+        self.python_setup_receiver = Some(receiver);
+        std::thread::spawn(move || {
+            let result = PythonEnvironment::ensure_managed(preferred.as_deref());
+            let _ = sender.send(result);
+        });
+    }
+
+    fn poll_python_setup(&mut self, ctx: &egui::Context) {
+        let result = self
+            .python_setup_receiver
+            .as_ref()
+            .map(|receiver| receiver.try_recv());
+        match result {
+            Some(Ok(Ok(environment))) => {
+                self.python_setup_receiver = None;
+                self.python_setup_started = false;
+                if let Some(path) = environment.python_path.clone() {
+                    self.settings.python_executable = Some(path.clone());
+                    self.python_path_draft = path.display().to_string();
+                }
+                self.environment = environment;
+                self.python_setup_status = "Python environment ready".into();
+                self.kernel_message = "Python is ready. Start a kernel to run code.".into();
+                self.status = "Python environment prepared automatically".into();
+                self.mark_session_dirty();
+            }
+            Some(Ok(Err(error))) => {
+                self.python_setup_receiver = None;
+                self.python_setup_started = false;
+                self.python_setup_status = format!("Python setup failed: {error}");
+                self.kernel_message = self.python_setup_status.clone();
+                self.status = self.python_setup_status.clone();
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.python_setup_receiver = None;
+                self.python_setup_started = false;
+                self.python_setup_status =
+                    "Python setup stopped unexpectedly. Retry from Settings.".into();
+                self.kernel_message = self.python_setup_status.clone();
+                self.status = self.python_setup_status.clone();
+            }
+            Some(Err(TryRecvError::Empty)) => {
+                ctx.request_repaint_after(Duration::from_millis(300));
+            }
+            None => {}
+        }
+    }
+
     fn mark_session_dirty(&mut self) {
         self.session_dirty = true;
         self.last_state_persist = Instant::now();
@@ -842,19 +899,23 @@ impl NotebookApp {
             self.kernel_message = "Kernel is already running".into();
             return;
         }
-        let Some(python) = self.environment.python_path.clone() else {
-            self.kernel_message = self.environment.jupyter_error.clone()
-                .unwrap_or_else(|| "Python executable not found. Choose an interpreter in Settings.".into());
-            self.status = self.kernel_message.clone();
-            return;
-        };
-        if !self.environment.jupyter_client_available || !self.environment.ipykernel_available {
-            self.kernel_message = self.environment.jupyter_error.clone().unwrap_or_else(|| {
-                "The selected Python environment needs jupyter_client and ipykernel".into()
-            });
+        if !self.environment.is_ready() {
+            self.begin_python_setup();
+            if self.python_setup_receiver.is_some() {
+                self.kernel_message =
+                    "Preparing Python automatically. The kernel will be available when setup finishes."
+                        .into();
+            } else {
+                self.kernel_message = self.python_setup_status.clone();
+            }
             self.status = self.kernel_message.clone();
             return;
         }
+        let Some(python) = self.environment.python_path.clone() else {
+            self.kernel_message = "NotebookX could not find a usable Python interpreter.".into();
+            self.status = self.kernel_message.clone();
+            return;
+        };
         // KernelSession builds an in-memory Python kernelspec from the selected
         // executable, so a pre-registered kernelspec is not required.
         let kernel_name = "python3";
@@ -1466,6 +1527,7 @@ fn render_markdown(ui: &mut egui::Ui, source: &str) {
 
 impl eframe::App for NotebookApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_python_setup(ctx);
         self.handle_shortcuts(ctx);
         if let Some(id) = self.focused_editor_id {
             if !ctx.memory(|memory| memory.has_focus(id)) {
@@ -1491,6 +1553,27 @@ impl eframe::App for NotebookApp {
             if self.dirty { "[unsaved] " } else { "" },
             title
         )));
+
+        if self.python_setup_receiver.is_some() {
+            egui::Window::new("Preparing Python for NotebookX")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.label(
+                        "NotebookX is preparing a private Python environment for Jupyter kernels.",
+                    );
+                    ui.label(
+                        "This is a one-time setup. You can keep using the notebook interface while it runs.",
+                    );
+                    ui.add(
+                        egui::ProgressBar::new(0.5)
+                            .animate(true)
+                            .desired_width(300.0),
+                    );
+                    ui.label("Installing jupyter_client and ipykernel…");
+                });
+        }
 
         if self.find_replace_open {
             let mut open = self.find_replace_open;
@@ -1648,13 +1731,19 @@ impl eframe::App for NotebookApp {
                     if let Some(error) = environment_error.as_deref() {
                         ui.label(egui::RichText::new(error).color(ui.visuals().error_fg_color).small());
                     }
-                    ui.label(egui::RichText::new("The selected interpreter is saved with your settings. You do not need to activate its virtual environment in a terminal. Install jupyter_client and ipykernel into that interpreter if they are missing.").weak().small());
-                    #[cfg(target_os = "windows")]
-                    if ui.button("Set up Python for NotebookX…").on_hover_text("Create a dedicated environment and install Jupyter dependencies").clicked() {
-                        self.status = match launch_windows_python_setup() {
-                            Ok(()) => "Python setup opened. When it finishes, return here and click Auto-detect.".into(),
-                            Err(error) => format!("Could not open Python setup: {error}"),
-                        };
+                    ui.label(
+                        egui::RichText::new(
+                            "NotebookX checks this automatically at startup. If no working environment is found, it creates a private per-user environment and installs jupyter_client and ipykernel in the background. No terminal or manual setup is required when Python is installed.",
+                        )
+                        .weak()
+                        .small(),
+                    );
+                    if self.python_setup_status.starts_with("Python setup failed:")
+                        && ui.button("Retry automatic Python setup").clicked()
+                    {
+                        self.python_setup_started = false;
+                        self.python_setup_status.clear();
+                        self.begin_python_setup();
                     }
                     ui.label(egui::RichText::new("Changing the interpreter affects kernels started afterward. Restart an already-running notebook kernel to use the new Python.").weak().small());
                     ui.separator();

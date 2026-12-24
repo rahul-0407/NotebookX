@@ -20,7 +20,7 @@ NotebookX builds Linux and Windows packages independently from the same shared R
 
 ## Important
 
-- Python is not bundled. Users configure a Python interpreter containing `jupyter_client` and `ipykernel` in Settings.
+- Python itself is not bundled. NotebookX automatically creates a per-user environment and installs `jupyter_client` and `ipykernel` when an installed Python 3.10+ interpreter is available. The first dependency setup requires internet access.
 - Linux builds target x86_64 Debian/Ubuntu-family systems. The `.deb` requires `apt` and administrator privileges; the `.tar.gz` includes a per-user installer.
 - The Windows setup is per-user and currently unsigned. Windows SmartScreen may warn users until a trusted code-signing certificate is used.
 - AppImage, RPM and ARM64 packages are not part of this milestone.

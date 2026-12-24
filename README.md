@@ -15,7 +15,7 @@ After a versioned GitHub Release is published, use these direct downloads:
 
 All assets are attached to the same [GitHub Release](https://github.com/rahul-0407/NotebookX/releases/latest). Download checksums from `SHA256SUMS.txt` in the same release. These links become active after the first release is published. Until then, test builds are available from [GitHub Actions](https://github.com/rahul-0407/NotebookX/actions) and may expire.
 
-Python is not bundled. On Windows, use **Settings → Python environment → Set up Python for NotebookX** (or the Start Menu setup shortcut) to create a dedicated environment and install `jupyter_client` and `ipykernel`. On Linux, install those packages into a Python environment and select it in Settings.
+Python itself is not bundled. On first launch, NotebookX automatically detects an installed Python interpreter. If it cannot find one that already has Jupyter support, it creates a private per-user environment and installs `jupyter_client` and `ipykernel` in the background. This one-time dependency setup requires an installed Python 3.10+ interpreter and an internet connection; no Settings configuration or terminal commands are needed.
 
 ## Features
 
@@ -48,7 +48,7 @@ chmod +x install.sh
 
 This installs NotebookX under `~/.local/opt/notebookx/`, adds a `NotebookX` application-menu entry and installs a terminal wrapper at `~/.local/bin/notebookx`. It does not require `sudo`. If `~/.local/bin` is not on your `PATH`, the desktop-menu entry still works. Remove the per-user installation with `./uninstall.sh` from the extracted archive.
 
-After either installation, open **NotebookX → Settings → Python environment**, select the Python environment containing `jupyter_client` and `ipykernel`, and choose **Test & Apply**. The selected interpreter is remembered, so you do not need to activate a virtual environment each time you launch NotebookX. The installer registers `.ipynb` as an available **Open With** option; it does not change your default notebook application.
+After installation, launch NotebookX. It checks Python automatically and prepares its private Jupyter environment when needed. The selected interpreter is saved for future launches. The installer registers `.ipynb` as an available **Open With** option; it does not change your default notebook application.
 
 ## Install the prebuilt Windows application
 
@@ -63,44 +63,29 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 
 To uninstall the setup build, use **Windows Settings → Apps → Installed apps → NotebookX**. For the portable/manual package, use **Start Menu → NotebookX → Uninstall NotebookX**. Your notebooks and saved settings are preserved.
 
-The installer includes the Python setup helper. Open **Settings → Python environment → Set up Python for NotebookX**, let it finish, then click **Auto-detect** and **Test & Apply**. The same helper is available from the Start Menu. See [README-WINDOWS.md](README-WINDOWS.md) for details.
+NotebookX prepares Python automatically on first launch when Python 3.10+ is installed. No separate setup helper, terminal, or manual interpreter selection is required. See [README-WINDOWS.md](README-WINDOWS.md) for details.
 
-## Python setup (required for code execution)
+## Python setup (automatic on first launch)
 
-NotebookX needs Python 3.10 or newer (recommended), with `jupyter_client` and `ipykernel` installed in the interpreter you select. The application does not bundle Python.
+NotebookX needs Python 3.10 or newer. Python itself is not bundled, but dependency setup is automatic:
 
-### Linux
+1. On launch, NotebookX checks the saved interpreter and common Python locations.
+2. If a usable interpreter already has `jupyter_client` and `ipykernel`, NotebookX uses it.
+3. Otherwise, NotebookX creates a private environment at `~/notebookx-python` (Windows: `%USERPROFILE%\notebookx-python`) and installs the two Jupyter packages in the background.
+4. NotebookX saves the managed interpreter path and reuses it on later launches.
 
-Create a dedicated environment and install the bridge/kernel packages once:
+The initial package installation needs an internet connection. NotebookX does not modify the system Python installation. On Windows, if Python is missing and `winget` is available, NotebookX attempts a silent per-user Python installation; on Linux, install Python 3.10+ through your distribution's package manager, then reopen NotebookX. Advanced users can still choose another interpreter in **Settings → Python environment**; the selector is optional and is not part of the normal first-run flow.
 
-```bash
-python3 -m venv ~/notebookx-python
-source ~/notebookx-python/bin/activate
-python -m pip install --upgrade pip
-python -m pip install jupyter_client ipykernel
-```
-
-Open NotebookX, go to **Settings → Python environment**, click **Auto-detect** (or browse to `~/notebookx-python/bin/python`), and click **Test & Apply**. NotebookX saves the selected launcher path, including the virtual-environment `bin/python` path. After this one-time setup, you can run `cargo run` or open NotebookX from the desktop menu without first running `source ~/notebookx-python/bin/activate`. If you previously selected the system interpreter in an older build, click **Auto-detect** once to replace that saved selection. A separate `jupyter kernelspec install` command is not required; NotebookX starts the kernel directly with the selected interpreter.
-
-### Windows
-
-No terminal setup is required for the packaged app. Open **Settings → Python environment → Set up Python for NotebookX**. The included helper creates `%USERPROFILE%\notebookx-python` and installs `jupyter_client` and `ipykernel`. When it finishes, return to Settings, click **Auto-detect**, then **Test & Apply**. A separate kernelspec registration command is not required. For troubleshooting, see [README-WINDOWS.md](README-WINDOWS.md).
-
-### Interpreter discovery and selection
-
-Settings provides **Browse…**, **Test & Apply**, and **Auto-detect**. Auto-detection checks an active `VIRTUAL_ENV` or `CONDA_PREFIX`, the user's `notebookx-python` environment, project `.venv`/`venv` folders, and Python on `PATH` (plus the `py.exe` launcher on Windows). If you choose another interpreter, install `jupyter_client` and `ipykernel` into that exact environment. Settings reports missing dependencies.
-
-The selected absolute interpreter path is stored in NotebookX's local workspace settings. Both the Jupyter bridge and the Python kernel are launched with that interpreter, even if an existing kernelspec points to a different Python. Changing interpreters affects newly started kernels; restart already-running notebook kernels to use the new interpreter.
+A separate `jupyter kernelspec install` command is not required. NotebookX launches the Jupyter bridge and kernel with the saved interpreter directly.
 
 ## First use
 
-1. Launch NotebookX.
-2. On Windows, open **Settings → Python environment → Set up Python for NotebookX**. On Linux, select a Python environment with `jupyter_client` and `ipykernel` installed.
-3. Click **Auto-detect**, then **Test & Apply**.
-4. Create a notebook or open an existing `.ipynb` file.
-5. Start the kernel and run a Python cell with `Shift+Enter`.
+1. Install and launch NotebookX.
+2. On first launch, allow automatic Python preparation to finish if it is needed.
+3. Create a notebook or open an existing `.ipynb` file.
+4. Start the kernel and run a Python cell with `Shift+Enter`.
 
-After selecting the interpreter once, you can launch NotebookX from its application binary without activating the virtual environment in a terminal.
+On later launches, the managed environment is reused; no setup or interpreter selection is repeated.
 
 ## Keyboard shortcuts
 

@@ -91,9 +91,8 @@ Executable:       ${BIN_HOME}/notebookx
 Desktop entry:    ${APPS_DIR}/notebookx.desktop
 
 Python setup:
-  Open NotebookX > Settings > Python environment.
-  Select the Python environment containing jupyter_client and ipykernel,
-  then choose Test & Apply. The choice is remembered across launches.
+  NotebookX checks Python on first launch and prepares its private
+  Jupyter environment automatically when Python 3.10+ is installed.
 
 No administrator privileges were required. Your notebooks and settings are not
 stored inside the application folder and are not removed by the uninstaller.

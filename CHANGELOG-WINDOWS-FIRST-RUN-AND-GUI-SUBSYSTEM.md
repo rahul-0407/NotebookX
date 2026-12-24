@@ -1,6 +1,7 @@
-# Windows first-run and GUI subsystem fixes
+# Windows first-run setup and GUI subsystem
 
-- Release builds now use the Windows GUI subsystem, so launching NotebookX from the Start Menu or Desktop does not open a separate Command Prompt window. Debug builds may still use the developer terminal.
-- Added a Windows Python setup helper that creates `%USERPROFILE%\notebookx-python` and installs `jupyter_client` and `ipykernel`.
-- Added a Settings shortcut to launch the helper and a Start Menu setup shortcut.
-- Added a CI check that verifies the release PE executable uses the GUI subsystem.
+- Windows release builds use the GUI subsystem to avoid opening a separate console window.
+- NotebookX now checks Python automatically at startup. When no ready Jupyter environment exists, it creates the per-user `notebookx-python` virtual environment and installs `jupyter_client` and `ipykernel` in the background.
+- The selected managed interpreter is saved automatically and reused on future launches.
+- Removed the separate PowerShell setup helper and manual Settings → Auto-detect → Test & Apply workflow from packaged installation instructions.
+- Python 3.10+ itself must be installed; the initial Jupyter package installation requires internet access.
