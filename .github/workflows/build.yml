@@ -90,7 +90,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/release/publish-v0.3.0'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -113,7 +113,9 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          name: NotebookX v${{ github.ref_name }}
+          name: NotebookX v0.3.0
+          tag_name: v0.3.0
+          target_commitish: main
           generate_release_notes: true
           draft: false
           prerelease: false
