@@ -1,21 +1,20 @@
 # NotebookX
 
-A lightweight native Jupyter notebook desktop application built with Rust and egui. NotebookX is developed from one shared codebase and packaged separately for Linux and Windows.
+A lightweight native Jupyter notebook desktop application built with Rust and egui. NotebookX uses one shared codebase and provides separate Linux and Windows x64 builds.
 
-> **Project status:** active development. The project builds on both target platforms in GitHub Actions, but a stable public release is not published yet. See [Release readiness](RELEASE-READINESS.md) for the remaining validation work.
+> **Public release:** NotebookX v0.3.0. This first release provides portable downloads for Linux and Windows. Native installers will be considered for a later release.
 
 ## Downloads
 
-After a versioned GitHub Release is published, use these direct downloads:
+Download the latest version from the [GitHub Releases page](https://github.com/rahul-0407/NotebookX/releases/latest).
 
-| Platform | Installer / package | Portable package |
+| Platform | Download | How to launch |
 |---|---|---|
-| Linux x64 | [Debian package (.deb)](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-linux-x64.deb) | [Portable archive (.tar.gz)](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-linux-x64.tar.gz) |
-| Windows x64 | [Setup installer (.exe)](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-Setup-x64.exe) | [Portable/manual ZIP](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-windows-x64.zip) |
+| Linux x64 | [NotebookX-linux-x64.tar.gz](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-linux-x64.tar.gz) | Extract, then run `./notebookx` |
+| Windows x64 | [NotebookX-windows-x64.zip](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-windows-x64.zip) | Extract, then double-click `NotebookX.exe` |
+| Checksums | [SHA256SUMS.txt](https://github.com/rahul-0407/NotebookX/releases/latest/download/SHA256SUMS.txt) | Verify downloaded archives |
 
-All assets are attached to the same [GitHub Release](https://github.com/rahul-0407/NotebookX/releases/latest). Download checksums from `SHA256SUMS.txt` in the same release. These links become active after the first release is published. Until then, test builds are available from [GitHub Actions](https://github.com/rahul-0407/NotebookX/actions) and may expire.
-
-Python itself is not bundled. On first launch, NotebookX automatically detects an installed Python interpreter. If it cannot find one that already has Jupyter support, it creates a private per-user environment and installs `jupyter_client` and `ipykernel` in the background. This one-time dependency setup requires an installed Python 3.10+ interpreter and an internet connection; no Settings configuration or terminal commands are needed.
+These are portable archives, not system installers. This release does not include a Debian package, Windows Setup wizard, desktop shortcut creator, or file-association installer.
 
 ## Features
 
@@ -27,65 +26,48 @@ Python itself is not bundled. On first launch, NotebookX automatically detects a
 - Find and replace notebook text; manage, move, duplicate and delete cells.
 - Use keyboard shortcuts, syntax highlighting and kernel-backed Python completions.
 - Choose Dark, Light or Midnight themes and adjust editor font size and autosave interval.
-- Select a Python interpreter in Settings and save that choice for future launches.
+- Optionally select another Python interpreter in Settings.
 
-## Install the prebuilt Linux application
+## Windows
 
-**Debian / Ubuntu / Kali (recommended):** download [`NotebookX-linux-x64.deb`](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-linux-x64.deb) from the latest GitHub Release and install it with:
+1. Download `NotebookX-windows-x64.zip` from the Releases page.
+2. Extract the ZIP to a folder.
+3. Double-click `NotebookX.exe`.
+
+The release executable uses the Windows GUI subsystem and should not open a separate Command Prompt window. Windows may show a SmartScreen unknown-publisher warning because the application is not code-signed.
+
+## Linux
+
+1. Download `NotebookX-linux-x64.tar.gz` from the Releases page.
+2. Extract the archive.
+3. Open a terminal in the extracted folder and run:
 
 ```bash
-sudo apt install ./NotebookX-linux-x64.deb
+chmod +x notebookx
+./notebookx
 ```
 
-Launch **NotebookX** from your application menu. To remove the Debian package, run `sudo apt remove notebookx`. Your home-directory notebooks and NotebookX settings are not removed by package removal.
+The Linux x64 build requires the standard desktop libraries used by eframe/egui (X11 or Wayland, OpenGL, and their system dependencies). Package names vary by distribution.
 
-**Portable per-user installation:** download [`NotebookX-linux-x64.tar.gz`](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-linux-x64.tar.gz), extract it, then run:
+## Automatic Python setup
 
-```bash
-chmod +x install.sh
-./install.sh
-```
-
-This installs NotebookX under `~/.local/opt/notebookx/`, adds a `NotebookX` application-menu entry and installs a terminal wrapper at `~/.local/bin/notebookx`. It does not require `sudo`. If `~/.local/bin` is not on your `PATH`, the desktop-menu entry still works. Remove the per-user installation with `./uninstall.sh` from the extracted archive.
-
-After installation, launch NotebookX. It checks Python automatically and prepares its private Jupyter environment when needed. The selected interpreter is saved for future launches. The installer registers `.ipynb` as an available **Open With** option; it does not change your default notebook application.
-
-## Install the prebuilt Windows application
-
-**Recommended installer:** Download [`NotebookX-Setup-x64.exe`](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-Setup-x64.exe) from the latest GitHub Release and run it. The installer is per-user, does not require administrator access, creates a Start Menu shortcut and can create a Desktop shortcut. It registers **Open with NotebookX** for `.ipynb` files without changing your current default application.
-
-**Portable/manual alternative:** Download [`NotebookX-windows-x64.zip`](https://github.com/rahul-0407/NotebookX/releases/latest/download/NotebookX-windows-x64.zip), extract it, open PowerShell in the extracted folder, then run:
-
-```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-.\install.ps1
-```
-
-To uninstall the setup build, use **Windows Settings → Apps → Installed apps → NotebookX**. For the portable/manual package, use **Start Menu → NotebookX → Uninstall NotebookX**. Your notebooks and saved settings are preserved.
-
-NotebookX prepares Python automatically on first launch when Python 3.10+ is installed. No separate setup helper, terminal, or manual interpreter selection is required. See [README-WINDOWS.md](README-WINDOWS.md) for details.
-
-## Python setup (automatic on first launch)
-
-NotebookX needs Python 3.10 or newer. Python itself is not bundled, but dependency setup is automatic:
+Python itself is not bundled. NotebookX needs Python 3.10 or newer and an internet connection for first-time dependency setup.
 
 1. On launch, NotebookX checks the saved interpreter and common Python locations.
 2. If a usable interpreter already has `jupyter_client` and `ipykernel`, NotebookX uses it.
-3. Otherwise, NotebookX creates a private environment at `~/notebookx-python` (Windows: `%USERPROFILE%\notebookx-python`) and installs the two Jupyter packages in the background.
+3. Otherwise, NotebookX creates a private environment at `~/notebookx-python` (Windows: `%USERPROFILE%\\notebookx-python`) and installs the two Jupyter packages in the background.
 4. NotebookX saves the managed interpreter path and reuses it on later launches.
 
-The initial package installation needs an internet connection. NotebookX does not modify the system Python installation. On Windows, if Python is missing and `winget` is available, NotebookX attempts a silent per-user Python installation; on Linux, install Python 3.10+ through your distribution's package manager, then reopen NotebookX. Advanced users can still choose another interpreter in **Settings → Python environment**; the selector is optional and is not part of the normal first-run flow.
-
-A separate `jupyter kernelspec install` command is not required. NotebookX launches the Jupyter bridge and kernel with the saved interpreter directly.
+NotebookX does not modify an existing system Python installation. On Windows, if Python is missing and `winget` is available, NotebookX attempts a silent per-user Python installation. On Linux, Python 3.10+ must be installed through the distribution's package manager. Advanced interpreter selection remains available in **Settings → Python environment**, but is not required for normal first use.
 
 ## First use
 
-1. Install and launch NotebookX.
-2. On first launch, allow automatic Python preparation to finish if it is needed.
+1. Launch NotebookX.
+2. Allow automatic Python preparation to finish if it is needed.
 3. Create a notebook or open an existing `.ipynb` file.
 4. Start the kernel and run a Python cell with `Shift+Enter`.
 
-On later launches, the managed environment is reused; no setup or interpreter selection is repeated.
+On later launches, the managed environment is reused.
 
 ## Keyboard shortcuts
 
@@ -106,28 +88,17 @@ On later launches, the managed environment is reused; no setup or interpreter se
 Install the Rust stable toolchain and the native build dependencies for your operating system. Then, from the repository root:
 
 ```bash
-cargo fmt --check
 cargo check --locked
 cargo test --locked
 python tests/jupyter_bridge_smoke.py
 cargo run
 ```
 
-Build an optimized executable with:
-
-```bash
-cargo build --release --locked
-```
-
-The release binary is created under `target/release/` (the Windows executable has the `.exe` extension). Linux native build dependencies are listed in [`.github/workflows/build.yml`](.github/workflows/build.yml).
-
-## Validation
-
-GitHub Actions builds and tests Linux x64 and Windows x64 separately. The bridge smoke test starts a real Jupyter kernel, checks that it runs with the requested interpreter, executes Python, tests live namespace completions and shuts the kernel down. Local GUI testing on both operating systems is still required before a stable release.
+Build an optimized executable with `cargo build --release --locked`.
 
 ## Scope and limitations
 
-NotebookX is a native Rust/egui notebook client inspired by Jupyter Notebook 7. It is not a pixel-identical copy of the browser-based Jupyter Notebook application and does not currently host Jupyter Server or support the full JupyterLab extension ecosystem, terminal, debugger, real-time collaboration, or every MIME/widget renderer. Python IntelliSense is requested from the cell UI rather than shown as an automatic live popup at every keystroke.
+NotebookX is a native Rust/egui notebook client inspired by Jupyter Notebook 7. It is not a pixel-identical copy of the browser-based Jupyter Notebook application and does not currently host Jupyter Server or support the full JupyterLab extension ecosystem, terminal, debugger, real-time collaboration, or every MIME/widget renderer.
 
 ## License
 
