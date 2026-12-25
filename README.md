@@ -69,6 +69,15 @@ NotebookX does not modify an existing system Python installation. On Windows, if
 
 On later launches, the managed environment is reused.
 
+
+<div align="center">
+  <img
+    src="docs/assets/notebookx-main.png"
+    alt="NotebookX desktop interface"
+    width="900"
+  />
+</div>
+
 ## Keyboard shortcuts
 
 | Action | Shortcut |
