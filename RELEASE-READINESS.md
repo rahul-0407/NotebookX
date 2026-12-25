@@ -1,36 +1,33 @@
-# NotebookX 0.3.0 — Release Readiness
+# NotebookX 0.3.0 — Release checklist
 
-## Release packages prepared by GitHub Actions
-- Linux x64 portable archive: `NotebookX-linux-x64.tar.gz` (includes the per-user installer and uninstaller).
-- Debian-family Linux package: `NotebookX-linux-x64.deb` (system package install; requires administrator privileges).
-- Windows x64 portable/manual package: `NotebookX-windows-x64.zip`.
-- Windows x64 per-user installer: `NotebookX-Setup-x64.exe` (Inno Setup, no administrator privileges required).
-- `SHA256SUMS.txt` containing SHA-256 checksums for all release assets.
+## Published assets
 
-## Release package formats
-- Linux: `NotebookX-linux-x64.tar.gz` (per-user installer) and `NotebookX-linux-x64.deb` (Debian package).
-- Windows: `NotebookX-windows-x64.zip` (portable/manual installer) and `NotebookX-Setup-x64.exe` (per-user Inno Setup installer).
-- `SHA256SUMS.txt` is generated from all release assets.
-- A single tag-triggered release job publishes both platforms together.
+The v0.3.0 workflow publishes the two tested portable x64 builds and a SHA-256 manifest in one GitHub Release:
+
+- `NotebookX-linux-x64.tar.gz` — Linux x64 portable archive.
+- `NotebookX-windows-x64.zip` — Windows x64 portable archive.
+- `SHA256SUMS.txt` — SHA-256 checksums for both archives.
+
+The archives contain the application binary and platform README. They are portable packages, not native installers. This release does not include a Debian `.deb`, Windows Setup executable, desktop shortcut creator, or file-association installer. Those are possible follow-up packaging improvements and are not advertised as current downloads.
 
 ## CI validation
-- Separate Linux and Windows matrix builds.
-- `cargo fmt --check`, `cargo check --locked`, and `cargo test --locked` on both platforms.
+
+- Separate Linux and Windows x64 matrix builds.
+- `cargo check --locked` and `cargo test --locked` on both platforms.
 - Jupyter bridge smoke test using a real Jupyter kernel.
-- Linux and Windows packages are uploaded as separate workflow artifacts.
-- A single release job downloads both matrix artifacts and publishes every package to one versioned GitHub Release.
+- Both build artifacts are uploaded independently.
+- A single tag-triggered release job waits for both builds, downloads both artifacts, creates checksums, and publishes one GitHub Release.
 - Version tags must match the version in `Cargo.toml` (for example, `v0.3.0`).
 
-## Before declaring a stable release
-- Test the Linux portable installer and `.deb` package on a clean Kali/Debian-based machine.
-- Test the Windows Setup executable and portable ZIP on a clean Windows 10/11 x64 machine.
-- Verify Python interpreter selection, Jupyter kernel startup, notebook file associations, saving, multi-tab behaviour and uninstall.
-- Verify `SHA256SUMS.txt` against downloaded assets.
-- Confirm no user notebooks or settings are deleted by uninstallers.
+## Manual validation
+
+The maintainer has tested the app's normal launch and notebook/kernel workflow on Linux and Windows. The Windows automatic Python preparation flow and no-console release launch have also been checked.
 
 ## Known limitations
-- Python itself is not bundled. First launch automatically provisions a per-user Jupyter environment from an installed Python 3.10+ interpreter; verify this flow on clean Windows and Linux machines. The first dependency install requires internet access.
-- Linux release formats are `.tar.gz` and `.deb`; AppImage is not included in this release workflow.
-- Windows installer is not code-signed yet; Windows SmartScreen may show an unknown-publisher warning.
-- The UI is a native egui notebook client inspired by Jupyter Notebook, not the browser-based Jupyter Notebook frontend or its extension ecosystem.
-- Actual clean-machine GUI testing is required; CI compilation and bridge tests do not guarantee every target desktop environment works.
+
+- Python itself is not bundled. First launch provisions a per-user Jupyter environment from an installed Python 3.10+ interpreter; the initial package installation needs an internet connection.
+- On Windows, NotebookX attempts a per-user Python installation through `winget` if no suitable Python is detected. This depends on Windows Package Manager being available and permitted by policy.
+- Linux x64 desktop libraries are required; exact package names vary by distribution.
+- Windows executable is not code-signed; SmartScreen may display an unknown-publisher warning.
+- Native Debian and Windows Setup installers are not included in v0.3.0.
+- NotebookX is a native egui notebook client inspired by Jupyter Notebook, not the browser-based Jupyter Notebook frontend or its full extension ecosystem.
